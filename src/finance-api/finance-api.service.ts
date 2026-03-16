@@ -1,0 +1,139 @@
+import { HttpService } from '@nestjs/axios';
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { firstValueFrom } from 'rxjs';
+
+@Injectable()
+export class FinanceApiService {
+  private readonly baseUrl: string;
+  private readonly serviceKey: string;
+  private readonly logger = new Logger(FinanceApiService.name);
+
+  constructor(
+    private readonly http: HttpService,
+    private readonly config: ConfigService,
+  ) {
+    this.baseUrl = this.config.get('FINANCE_API_URL') || 'http://localhost:3000/api';
+    this.serviceKey = this.config.get('SERVICE_API_KEY') || '';
+  }
+
+  private headers(userId?: number) {
+    return {
+      'x-service-key': this.serviceKey,
+      ...(userId !== undefined ? { 'x-user-id': String(userId) } : {}),
+    };
+  }
+
+  async resolveUserByChannel(channel: string, chatId: string): Promise<{ userId: number | null }> {
+    const { data } = await firstValueFrom(
+      this.http.get(`${this.baseUrl}/transactions/channels/resolve`, {
+        params: { channel, chatId },
+        headers: this.headers(),
+      }),
+    );
+    return data;
+  }
+
+  async registerTransaction(userId: number, body: Record<string, unknown>) {
+    const { data } = await firstValueFrom(
+      this.http.post(`${this.baseUrl}/transactions/register-internal`, body, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async getTransactionsByCards(userId: number, from: string, to: string) {
+    const { data } = await firstValueFrom(
+      this.http.get(`${this.baseUrl}/transactions/by-cards`, {
+        params: { from, to },
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async getCategorySummary(userId: number, from: string, to: string) {
+    const { data } = await firstValueFrom(
+      this.http.get(`${this.baseUrl}/transactions/category-summary`, {
+        params: { from, to },
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async getCreditCards(userId: number) {
+    const { data } = await firstValueFrom(
+      this.http.get(`${this.baseUrl}/transactions/credit-cards`, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async getTransactionCategories() {
+    const { data } = await firstValueFrom(
+      this.http.get(`${this.baseUrl}/transactions/transaction-categories`, {
+        headers: this.headers(),
+      }),
+    );
+    return data;
+  }
+
+  async getMonths(userId: number) {
+    const { data } = await firstValueFrom(
+      this.http.get(`${this.baseUrl}/months`, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async savePendingMessage(body: {
+    rawText: string;
+    chatId: string;
+    channel: string;
+    userId?: number;
+  }) {
+    const { data } = await firstValueFrom(
+      this.http.post(`${this.baseUrl}/messages/pending`, body, {
+        headers: this.headers(),
+      }),
+    );
+    return data;
+  }
+
+  async getPendingMessages() {
+    const { data } = await firstValueFrom(
+      this.http.get(`${this.baseUrl}/messages/pending`, {
+        headers: this.headers(),
+      }),
+    );
+    return data;
+  }
+
+  async markMessageProcessing(id: number) {
+    await firstValueFrom(
+      this.http.patch(`${this.baseUrl}/messages/pending/${id}/processing`, {}, {
+        headers: this.headers(),
+      }),
+    );
+  }
+
+  async markMessageDone(id: number) {
+    await firstValueFrom(
+      this.http.patch(`${this.baseUrl}/messages/pending/${id}/done`, {}, {
+        headers: this.headers(),
+      }),
+    );
+  }
+
+  async markMessageFailed(id: number, error: string) {
+    await firstValueFrom(
+      this.http.patch(`${this.baseUrl}/messages/pending/${id}/failed`, { error }, {
+        headers: this.headers(),
+      }),
+    );
+  }
+}

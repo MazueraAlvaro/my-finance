@@ -5,13 +5,15 @@ import { TelegramModule } from './channels/telegram/telegram.module';
 import { TelegrafModule } from 'nestjs-telegraf';
 import { sessionMiddleware } from './middleware/session.middleware';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { SmsIngestionModule } from './sms-ingestion/sms-ingestion.module';
+import { ScheduleModule } from '@nestjs/schedule';
+import { PendingMessagesModule } from './pending-messages/pending-messages.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
     }),
+    ScheduleModule.forRoot(),
     TelegrafModule.forRootAsync({
       useFactory: (configService: ConfigService) => ({
         botName: 'Mis Finanzas',
@@ -22,7 +24,7 @@ import { SmsIngestionModule } from './sms-ingestion/sms-ingestion.module';
       inject: [ConfigService],
     }),
     TelegramModule,
-    SmsIngestionModule,
+    PendingMessagesModule,
   ],
   controllers: [AppController],
   providers: [AppService],
