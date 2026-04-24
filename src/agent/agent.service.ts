@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConversationService } from 'src/conversation/conversation.service';
 import { FinanceApiService } from 'src/finance-api/finance-api.service';
 import { LlmService } from 'src/llm/llm.service';
-import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 import { agentTools } from './agent.tools';
 
 const MAX_ITERATIONS = 5;
@@ -25,9 +25,7 @@ export class AgentService {
 
   async handleMessage(userId: number, userMessage: string): Promise<string> {
     const history = await this.conversation.getHistory(String(userId));
-
-    const messages: OpenAI.ChatCompletionMessageParam[] = [
-      { role: 'system', content: SYSTEM_PROMPT },
+    const messages: Anthropic.MessageParam[] = [
       ...history,
       { role: 'user', content: userMessage },
     ];
@@ -36,33 +34,35 @@ export class AgentService {
     while (iterations < MAX_ITERATIONS) {
       iterations++;
 
-      const response = await this.llm.chat(messages, agentTools);
-      const choice = response.choices[0];
-      const assistantMessage = choice.message;
+      const response = await this.llm.chat(SYSTEM_PROMPT, messages, agentTools);
+      messages.push({ role: 'assistant', content: response.content });
 
-      messages.push(assistantMessage);
-
-      if (
-        choice.finish_reason !== 'tool_calls' ||
-        !assistantMessage.tool_calls
-      ) {
+      if (response.stop_reason !== 'tool_use') {
+        const textBlock = response.content.find(
+          (b): b is Anthropic.TextBlock => b.type === 'text',
+        );
         const reply =
-          assistantMessage.content || 'Lo siento, no pude procesar tu mensaje.';
+          textBlock?.text || 'Lo siento, no pude procesar tu mensaje.';
         await this.conversation.addMessages(String(userId), [
           { role: 'user', content: userMessage },
-          { role: 'assistant', content: reply },
+          { role: 'assistant', content: response.content },
         ]);
         return reply;
       }
 
-      for (const toolCall of assistantMessage.tool_calls) {
-        const toolResult = await this.executeTool(userId, toolCall);
-        messages.push({
-          role: 'tool',
-          tool_call_id: toolCall.id,
-          content: JSON.stringify(toolResult),
+      const toolUseBlocks = response.content.filter(
+        (b): b is Anthropic.ToolUseBlock => b.type === 'tool_use',
+      );
+      const toolResults: Anthropic.ToolResultBlockParam[] = [];
+      for (const block of toolUseBlocks) {
+        const result = await this.executeTool(userId, block);
+        toolResults.push({
+          type: 'tool_result',
+          tool_use_id: block.id,
+          content: JSON.stringify(result),
         });
       }
+      messages.push({ role: 'user', content: toolResults });
     }
 
     return 'Lo siento, no pude completar la operación.';
@@ -70,17 +70,13 @@ export class AgentService {
 
   private async executeTool(
     userId: number,
-    toolCall: OpenAI.ChatCompletionMessageToolCall,
+    block: Anthropic.ToolUseBlock,
   ): Promise<unknown> {
-    const fn = (toolCall as any).function as {
-      name: string;
-      arguments: string;
-    };
-    const args = JSON.parse(fn.arguments || '{}');
-    this.logger.debug(`Executing tool: ${fn.name}`, args);
+    const args = block.input as Record<string, any>;
+    this.logger.debug(`Executing tool: ${block.name}`, args);
 
     try {
-      switch (fn.name) {
+      switch (block.name) {
         case 'register_transaction':
           return await this.financeApi.registerTransaction(userId, args);
 
@@ -108,10 +104,10 @@ export class AgentService {
           return await this.financeApi.getMonthByDate(userId, args.date);
 
         default:
-          return { error: `Unknown tool: ${fn.name}` };
+          return { error: `Unknown tool: ${block.name}` };
       }
     } catch (error) {
-      this.logger.error(`Tool ${fn.name} failed`, error?.message);
+      this.logger.error(`Tool ${block.name} failed`, error?.message);
       return { error: error?.message || 'Tool execution failed' };
     }
   }

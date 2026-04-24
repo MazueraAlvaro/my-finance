@@ -1,20 +1,19 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 
 @Injectable()
 export class LlmService {
-  private readonly client: OpenAI;
+  private readonly client: Anthropic;
   private readonly model: string;
   private readonly logger = new Logger(LlmService.name);
   private available = true;
 
   constructor(private readonly config: ConfigService) {
-    this.client = new OpenAI({
-      apiKey: this.config.get('OPENAI_KEY') || 'dummy',
-      baseURL: this.config.get('OPENAI_URL') || 'http://localhost:8000/v1',
+    this.client = new Anthropic({
+      apiKey: this.config.get('ANTHROPIC_API_KEY') || '',
     });
-    this.model = this.config.get('LLM_MODEL') || 'Qwen/Qwen3-4B';
+    this.model = this.config.get('LLM_MODEL') || 'claude-sonnet-4-6';
   }
 
   isAvailable(): boolean {
@@ -22,14 +21,20 @@ export class LlmService {
   }
 
   async chat(
-    messages: OpenAI.ChatCompletionMessageParam[],
-    tools?: OpenAI.ChatCompletionTool[],
-  ): Promise<OpenAI.ChatCompletion> {
+    system: string,
+    messages: Anthropic.MessageParam[],
+    tools?: Anthropic.Tool[],
+  ): Promise<Anthropic.Message> {
     try {
-      const response = await this.client.chat.completions.create({
+      const response = await this.client.messages.create({
         model: this.model,
+        max_tokens: 4096,
+        system: [
+          { type: 'text', text: system, cache_control: { type: 'ephemeral' } },
+        ],
         messages,
-        ...(tools && tools.length > 0 ? { tools } : {}),
+        ...(tools?.length ? { tools } : {}),
+        thinking: { type: 'adaptive' },
       });
       this.available = true;
       return response;

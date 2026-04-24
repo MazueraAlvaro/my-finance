@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
-import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 
 const MAX_TURNS = 20;
 const TTL_SECONDS = 3600;
@@ -20,17 +20,13 @@ export class ConversationService implements OnModuleDestroy {
   }
 
   private key(userId: string): string {
-    return `conversation:${userId}`;
+    return `conversation:v2:${userId}`;
   }
 
-  async getHistory(
-    userId: string,
-  ): Promise<OpenAI.ChatCompletionMessageParam[]> {
+  async getHistory(userId: string): Promise<Anthropic.MessageParam[]> {
     try {
       const raw = await this.redis.get(this.key(userId));
-      return raw
-        ? (JSON.parse(raw) as OpenAI.ChatCompletionMessageParam[])
-        : [];
+      return raw ? (JSON.parse(raw) as Anthropic.MessageParam[]) : [];
     } catch (error) {
       this.logger.error('Failed to get conversation history', error?.message);
       return [];
@@ -39,7 +35,7 @@ export class ConversationService implements OnModuleDestroy {
 
   async addMessages(
     userId: string,
-    messages: OpenAI.ChatCompletionMessageParam[],
+    messages: Anthropic.MessageParam[],
   ): Promise<void> {
     try {
       const history = await this.getHistory(userId);
