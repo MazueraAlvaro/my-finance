@@ -1,5 +1,5 @@
 import { HttpService } from '@nestjs/axios';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom } from 'rxjs';
 
@@ -7,13 +7,13 @@ import { firstValueFrom } from 'rxjs';
 export class FinanceApiService {
   private readonly baseUrl: string;
   private readonly serviceKey: string;
-  private readonly logger = new Logger(FinanceApiService.name);
 
   constructor(
     private readonly http: HttpService,
     private readonly config: ConfigService,
   ) {
-    this.baseUrl = this.config.get('FINANCE_API_URL') || 'http://localhost:3000/api';
+    this.baseUrl =
+      this.config.get('FINANCE_API_URL') || 'http://localhost:3000/api';
     this.serviceKey = this.config.get('SERVICE_API_KEY') || '';
   }
 
@@ -24,28 +24,45 @@ export class FinanceApiService {
     };
   }
 
-  async resolveUserByChannel(channel: string, chatId: string): Promise<{ userId: number | null }> {
+  async resolveUserByChannel(
+    channel: string,
+    chatId: string,
+  ): Promise<{ userId: number | null }> {
     const { data } = await firstValueFrom(
-      this.http.get(`${this.baseUrl}/transactions/channels/resolve`, {
-        params: { channel, chatId },
-        headers: this.headers(),
-      }),
+      this.http.get<{ userId: number | null }>(
+        `${this.baseUrl}/transactions/channels/resolve`,
+        {
+          params: { channel, chatId },
+          headers: this.headers(),
+        },
+      ),
     );
     return data;
   }
 
-  async registerTransaction(userId: number, body: Record<string, unknown>) {
+  async registerTransaction(
+    userId: number,
+    body: Record<string, unknown>,
+  ): Promise<unknown> {
     const { data } = await firstValueFrom(
-      this.http.post(`${this.baseUrl}/transactions/register-internal`, body, {
-        headers: this.headers(userId),
-      }),
+      this.http.post<unknown>(
+        `${this.baseUrl}/transactions/register-internal`,
+        body,
+        {
+          headers: this.headers(userId),
+        },
+      ),
     );
     return data;
   }
 
-  async getTransactionsByCards(userId: number, from: string, to: string) {
+  async getTransactionsByCards(
+    userId: number,
+    from: string,
+    to: string,
+  ): Promise<unknown> {
     const { data } = await firstValueFrom(
-      this.http.get(`${this.baseUrl}/transactions/by-cards`, {
+      this.http.get<unknown>(`${this.baseUrl}/transactions/by-cards`, {
         params: { from, to },
         headers: this.headers(userId),
       }),
@@ -53,9 +70,13 @@ export class FinanceApiService {
     return data;
   }
 
-  async getCategorySummary(userId: number, from: string, to: string) {
+  async getCategorySummary(
+    userId: number,
+    from: string,
+    to: string,
+  ): Promise<unknown> {
     const { data } = await firstValueFrom(
-      this.http.get(`${this.baseUrl}/transactions/category-summary`, {
+      this.http.get<unknown>(`${this.baseUrl}/transactions/category-summary`, {
         params: { from, to },
         headers: this.headers(userId),
       }),
@@ -63,27 +84,30 @@ export class FinanceApiService {
     return data;
   }
 
-  async getCreditCards(userId: number) {
+  async getCreditCards(userId: number): Promise<unknown> {
     const { data } = await firstValueFrom(
-      this.http.get(`${this.baseUrl}/transactions/credit-cards`, {
+      this.http.get<unknown>(`${this.baseUrl}/transactions/credit-cards`, {
         headers: this.headers(userId),
       }),
     );
     return data;
   }
 
-  async getTransactionCategories() {
+  async getTransactionCategories(): Promise<unknown> {
     const { data } = await firstValueFrom(
-      this.http.get(`${this.baseUrl}/transactions/transaction-categories`, {
-        headers: this.headers(),
-      }),
+      this.http.get<unknown>(
+        `${this.baseUrl}/transactions/transaction-categories`,
+        {
+          headers: this.headers(),
+        },
+      ),
     );
     return data;
   }
 
-  async getMonths(userId: number) {
+  async getMonthByDate(userId: number, date: string): Promise<unknown> {
     const { data } = await firstValueFrom(
-      this.http.get(`${this.baseUrl}/months`, {
+      this.http.get<unknown>(`${this.baseUrl}/months/byDate/${date}`, {
         headers: this.headers(userId),
       }),
     );
@@ -95,18 +119,18 @@ export class FinanceApiService {
     chatId: string;
     channel: string;
     userId?: number;
-  }) {
+  }): Promise<unknown> {
     const { data } = await firstValueFrom(
-      this.http.post(`${this.baseUrl}/messages/pending`, body, {
+      this.http.post<unknown>(`${this.baseUrl}/messages/pending`, body, {
         headers: this.headers(),
       }),
     );
     return data;
   }
 
-  async getPendingMessages() {
+  async getPendingMessages(): Promise<unknown> {
     const { data } = await firstValueFrom(
-      this.http.get(`${this.baseUrl}/messages/pending`, {
+      this.http.get<unknown>(`${this.baseUrl}/messages/pending`, {
         headers: this.headers(),
       }),
     );
@@ -115,25 +139,37 @@ export class FinanceApiService {
 
   async markMessageProcessing(id: number) {
     await firstValueFrom(
-      this.http.patch(`${this.baseUrl}/messages/pending/${id}/processing`, {}, {
-        headers: this.headers(),
-      }),
+      this.http.patch(
+        `${this.baseUrl}/messages/pending/${id}/processing`,
+        {},
+        {
+          headers: this.headers(),
+        },
+      ),
     );
   }
 
   async markMessageDone(id: number) {
     await firstValueFrom(
-      this.http.patch(`${this.baseUrl}/messages/pending/${id}/done`, {}, {
-        headers: this.headers(),
-      }),
+      this.http.patch(
+        `${this.baseUrl}/messages/pending/${id}/done`,
+        {},
+        {
+          headers: this.headers(),
+        },
+      ),
     );
   }
 
   async markMessageFailed(id: number, error: string) {
     await firstValueFrom(
-      this.http.patch(`${this.baseUrl}/messages/pending/${id}/failed`, { error }, {
-        headers: this.headers(),
-      }),
+      this.http.patch(
+        `${this.baseUrl}/messages/pending/${id}/failed`,
+        { error },
+        {
+          headers: this.headers(),
+        },
+      ),
     );
   }
 }

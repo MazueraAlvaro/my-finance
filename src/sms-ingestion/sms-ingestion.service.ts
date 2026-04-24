@@ -1,6 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
-import { SmsReceivedEvent } from 'src/events/sms-received.event';
+import {
+  MessageChannel,
+  SmsReceivedEvent,
+} from 'src/events/sms-received.event';
 
 @Injectable()
 export class SmsIngestionService {
@@ -8,8 +11,8 @@ export class SmsIngestionService {
     @Inject('SMS_INGESTION_SERVICE') private readonly client: ClientProxy,
   ) {}
 
-  receiveSms(smsData: string) {
-    const event = new SmsReceivedEvent(smsData);
+  receiveSms(smsData: string, channel: MessageChannel, chatId: string) {
+    const event = new SmsReceivedEvent(smsData, channel, chatId);
     return this.client
       .emit<string, SmsReceivedEvent>('sms.received', event)
       .subscribe({

@@ -23,11 +23,7 @@ export class AgentService {
     private readonly financeApi: FinanceApiService,
   ) {}
 
-  async handleMessage(
-    userId: number,
-    userMessage: string,
-    chatId: string,
-  ): Promise<string> {
+  async handleMessage(userId: number, userMessage: string): Promise<string> {
     const history = await this.conversation.getHistory(String(userId));
 
     const messages: OpenAI.ChatCompletionMessageParam[] = [
@@ -108,8 +104,8 @@ export class AgentService {
         case 'get_transaction_categories':
           return await this.financeApi.getTransactionCategories();
 
-        case 'get_months':
-          return await this.financeApi.getMonths(userId);
+        case 'get_month_by_date':
+          return await this.financeApi.getMonthByDate(userId, args.date);
 
         default:
           return { error: `Unknown tool: ${fn.name}` };

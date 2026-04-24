@@ -1,8 +1,16 @@
 import crypto from 'crypto';
 
+export enum MessageChannel {
+  TELEGRAM = 'TELEGRAM',
+  WHATSAPP = 'WHATSAPP',
+  SMS = 'SMS',
+}
+
 export class SmsReceivedEvent {
   constructor(
     rawText: string,
+    channel: MessageChannel,
+    chatId: string,
     source: string = 'telegram_bot',
     messageId?: string,
   ) {
@@ -12,6 +20,8 @@ export class SmsReceivedEvent {
     this.messageId = messageId || crypto.randomUUID();
     this.idempotencyKey = computeKey(rawText, source);
     this.rawText = rawText;
+    this.channel = channel;
+    this.chatId = chatId;
   }
 
   eventId: string;
@@ -20,6 +30,8 @@ export class SmsReceivedEvent {
   messageId: string;
   idempotencyKey: string;
   rawText: string;
+  channel: MessageChannel;
+  chatId: string;
 }
 
 export function computeKey(rawText: string, source: string) {

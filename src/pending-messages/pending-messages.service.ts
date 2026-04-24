@@ -4,6 +4,13 @@ import { AgentService } from 'src/agent/agent.service';
 import { FinanceApiService } from 'src/finance-api/finance-api.service';
 import { LlmService } from 'src/llm/llm.service';
 
+interface PendingMessage {
+  id: number;
+  channel: string;
+  chatId: string;
+  rawText: string;
+}
+
 @Injectable()
 export class PendingMessagesService {
   private readonly logger = new Logger(PendingMessagesService.name);
@@ -21,7 +28,8 @@ export class PendingMessagesService {
 
     this.processing = true;
     try {
-      const pending = await this.financeApi.getPendingMessages();
+      const pending =
+        (await this.financeApi.getPendingMessages()) as PendingMessage[];
       if (!pending?.length) return;
 
       this.logger.log(`Processing ${pending.length} pending messages`);
@@ -36,15 +44,24 @@ export class PendingMessagesService {
           );
 
           if (!userId) {
-            await this.financeApi.markMessageFailed(msg.id, 'User not found for channel/chatId');
+            await this.financeApi.markMessageFailed(
+              msg.id,
+              'User not found for channel/chatId',
+            );
             continue;
           }
 
-          await this.agent.handleMessage(userId, msg.rawText, msg.chatId);
+          await this.agent.handleMessage(userId, msg.rawText);
           await this.financeApi.markMessageDone(msg.id);
         } catch (error) {
-          this.logger.error(`Failed to process pending message ${msg.id}`, error?.message);
-          await this.financeApi.markMessageFailed(msg.id, error?.message || 'Unknown error');
+          this.logger.error(
+            `Failed to process pending message ${msg.id}`,
+            error?.message,
+          );
+          await this.financeApi.markMessageFailed(
+            msg.id,
+            error?.message || 'Unknown error',
+          );
         }
       }
     } catch (error) {

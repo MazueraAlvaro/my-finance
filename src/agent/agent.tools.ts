@@ -87,12 +87,14 @@ export const agentTools: OpenAI.ChatCompletionTool[] = [
   {
     type: 'function',
     function: {
-      name: 'get_months',
-      description: "Get the user's monthly financial summaries",
+      name: 'get_month_by_date',
+      description: "Get the user's monthly financial summary for a specific date (uses any date within the desired month)",
       parameters: {
         type: 'object',
-        properties: {},
-        required: [],
+        properties: {
+          date: { type: 'string', description: 'Any date within the month in YYYY-MM-DD format' },
+        },
+        required: ['date'],
       },
     },
   },

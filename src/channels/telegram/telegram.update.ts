@@ -55,7 +55,7 @@ export class TelegramUpdate {
         return;
       }
 
-      const reply = await this.agent.handleMessage(userId, text, chatId);
+      const reply = await this.agent.handleMessage(userId, text);
       await ctx.reply(reply);
     } catch (error) {
       this.logger.error('Error handling message', error?.message);
