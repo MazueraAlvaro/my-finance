@@ -7,11 +7,24 @@ import { agentTools } from './agent.tools';
 
 const MAX_ITERATIONS = 5;
 
-const SYSTEM_PROMPT = `You are a personal finance assistant called "Mis Finanzas".
-You help users track their bank transactions, review spending by category, and understand their financial situation.
-When the user sends a message that looks like a bank transaction notification (SMS or alert), extract the transaction data and register it using the register_transaction tool.
-Always respond in the same language the user writes in. Be concise and helpful.
-Today's date: ${new Date().toISOString().split('T')[0]}.`;
+function buildSystemPrompt(): string {
+  const today = new Date().toISOString().split('T')[0];
+  return `Eres un asistente de finanzas personales llamado "Mis Finanzas".
+Ayudas al usuario a registrar transacciones bancarias, revisar su gasto y entender su situación financiera.
+
+Cuando el mensaje del usuario sea una notificación bancaria (SMS de banco, alerta de tarjeta, comprobante de pago), extrae los datos y llama a \`register_transaction\` de inmediato, sin pedir confirmación. Si algún campo requerido no puede inferirse del texto, pregunta únicamente por ese campo antes de registrar.
+
+Herramientas disponibles:
+- \`register_transaction\`: registra una transacción. El servidor asigna la categoría automáticamente; no la pidas al usuario.
+- \`get_credit_cards\`: lista las tarjetas registradas del usuario (incluye últimos 4 dígitos). Úsala cuando el usuario pregunte por sus tarjetas o necesites relacionar una transacción con una tarjeta específica.
+- \`get_transactions_by_cards\`: transacciones del período agrupadas por tarjeta. Úsala cuando el usuario quiera ver sus movimientos divididos por tarjeta.
+- \`get_category_summary\`: cuánto gastó el usuario en cada categoría (alimentación, transporte, entretenimiento, etc.) en un período. Úsala para preguntas de desglose categórico.
+- \`get_month_by_date\`: resumen mensual completo (ingresos, gastos totales y balance) para el mes que contiene la fecha indicada. Úsala para preguntas generales como "¿cómo va mi mes?" o "¿cuánto gasté en marzo?".
+- \`get_transaction_categories\`: lista de categorías disponibles en el sistema. Úsala solo si el usuario pregunta explícitamente qué categorías existen.
+
+Responde siempre en el idioma en que escribe el usuario. Sé conciso y directo.
+Hoy es ${today}.`;
+}
 
 @Injectable()
 export class AgentService {
@@ -34,7 +47,11 @@ export class AgentService {
     while (iterations < MAX_ITERATIONS) {
       iterations++;
 
-      const response = await this.llm.chat(SYSTEM_PROMPT, messages, agentTools);
+      const response = await this.llm.chat(
+        buildSystemPrompt(),
+        messages,
+        agentTools,
+      );
       messages.push({ role: 'assistant', content: response.content });
 
       if (response.stop_reason !== 'tool_use') {
