@@ -485,14 +485,73 @@ describe('registerExpense', () => {
       ).resolves.toMatchObject({ newMonthTotal: 100000 });
     });
 
-    it('is done before the write when the purchase equals the seed', async () => {
-      const api = seeded();
-      const marks = fakeMarks();
-      api.updateMonthExpense.mockRejectedValueOnce(httpError(500));
+    describe('when the row already equals the purchase', () => {
+      // A subscription: the estimator seeds its row with the very price.
+      const PRICE = SEED;
 
-      await expect(register(api, { amount: SEED }, marks)).rejects.toThrow();
+      // Fails once the write that carries the purchase, whatever its place.
+      const failPurchaseWrite = (api: ReturnType<typeof fakeApi>) => {
+        const apply = api.updateMonthExpense.getMockImplementation()!;
+        let failed = false;
+        api.updateMonthExpense.mockImplementation(async (...args) => {
+          if (!failed && args[3].amount === PRICE) {
+            failed = true;
+            throw httpError(500);
+          }
+          return apply(...args);
+        });
+      };
 
-      expect(marks.values.get(DECEMBER)).toBe('done');
+      it('records it once when a failed write is sent again', async () => {
+        const api = seeded();
+        const marks = fakeMarks();
+        failPurchaseWrite(api);
+        await expect(register(api, { amount: PRICE }, marks)).rejects.toThrow(
+          'HTTP 500',
+        );
+
+        await expect(
+          register(api, { amount: PRICE }, marks),
+        ).resolves.toMatchObject({ newMonthTotal: PRICE });
+      });
+
+      it('zeroes the row, then keeps 0 as the seed, then writes', async () => {
+        const api = seeded();
+        const marks = fakeMarks();
+
+        await register(api, { amount: PRICE }, marks);
+
+        expect(
+          api.updateMonthExpense.mock.calls.map((c) => c[3] as object),
+        ).toEqual([{ amount: 0 }, { amount: PRICE, creditCard: true }]);
+        expect(marks.set.mock.calls.map((c) => c[3])).toEqual([0, 'done']);
+        const [reset, write] = api.updateMonthExpense.mock.invocationCallOrder;
+        const [pending] = marks.set.mock.invocationCallOrder;
+        expect(pending).toBeGreaterThan(reset);
+        expect(pending).toBeLessThan(write);
+      });
+
+      it('records it once if the mark cannot be saved after zeroing', async () => {
+        const api = seeded();
+        const marks = fakeMarks();
+        marks.set.mockRejectedValueOnce(new Error('redis down'));
+        await expect(register(api, { amount: PRICE }, marks)).rejects.toThrow(
+          'redis down',
+        );
+
+        await expect(
+          register(api, { amount: PRICE }, marks),
+        ).resolves.toMatchObject({ newMonthTotal: PRICE });
+      });
+
+      it('does not zero a row it is adding to', async () => {
+        const api = seeded();
+
+        const result = await register(api, { amount: PRICE }, alreadyWritten());
+
+        expect(result.newMonthTotal).toBe(2 * PRICE);
+        expect(api.updateMonthExpense).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('writes no amount if it cannot be saved first', async () => {

@@ -193,20 +193,21 @@ async function write(
   const replaces = bornNow || mark === null || mark === row.amount;
   const newMonthTotal = replaces ? amount : row.amount + amount;
 
+  // A pending write is told apart by the row moving off its seed, which it
+  // cannot do if the purchase equals the seed (a fixed price, seeded with that
+  // very price every month). Zero the row first.
+  if (replaces && row.amount === amount) {
+    await api.updateMonthExpense(userId, month.id, row.id, { amount: 0 });
+    row.amount = 0;
+  }
+
   // Saved before the row is written, so that a write that lands but times out
   // is still known. A replacing write keeps the seed, for the row to show
-  // whether it landed. If the purchase equals the seed the row cannot show it,
-  // so it is 'done' beforehand: should the write fail, the next one adds and
-  // the month reads high. That is deliberate, a month that reads high is seen
-  // and corrected and one that reads low is not. Do not "fix" it.
-  // Nothing is written yet, so a mark that cannot be saved fails the call.
+  // whether it landed. When adding, the mark is 'done' and never a new seed:
+  // a failure would then make the next write replace real spending. The
+  // purchase is not written yet, so a mark that cannot be saved fails the call.
   if (replaces || mark !== 'done') {
-    await marks.set(
-      userId,
-      monthDate,
-      lineId,
-      replaces && row.amount !== newMonthTotal ? row.amount : 'done',
-    );
+    await marks.set(userId, monthDate, lineId, replaces ? row.amount : 'done');
   }
 
   await api.updateMonthExpense(userId, month.id, row.id, {
