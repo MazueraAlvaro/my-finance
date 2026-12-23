@@ -136,7 +136,7 @@ async function run(
     addMessages: jest.fn(async () => undefined),
   };
   const marks = {
-    has: jest.fn(async () => false),
+    get: jest.fn(async () => null),
     set: jest.fn(async () => undefined),
   };
   const agent = new AgentService(

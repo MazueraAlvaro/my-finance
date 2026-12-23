@@ -35,10 +35,23 @@ interface Month {
   monthExpenses: Array<{ id: number; expenseId: number; amount: number }>;
 }
 
-// Which lines the bot has already written in which month.
+// What the bot knows of its writes to a line in a month: 'done' once the row
+// holds real spending, or the amount the row had before a first write that has
+// not been confirmed.
+export type MonthMark = number | 'done';
+
 export interface MonthMarks {
-  has(userId: number, month: string, expenseId: number): Promise<boolean>;
-  set(userId: number, month: string, expenseId: number): Promise<void>;
+  get(
+    userId: number,
+    month: string,
+    expenseId: number,
+  ): Promise<MonthMark | null>;
+  set(
+    userId: number,
+    month: string,
+    expenseId: number,
+    mark: MonthMark,
+  ): Promise<void>;
 }
 
 const logger = new Logger('ExpenseWriter');
@@ -156,15 +169,10 @@ async function write(
     month.monthExpenses.find((candidate) => candidate.expenseId === lineId);
 
   let row = findRow();
-  // The API seeds a row with a projection, on generating the month or adding
-  // the line, and nothing in the row tells it from real spending. The mark
-  // does: without it this is the bot's first write of the line in the month,
-  // which overwrites. A row born in this call is a seed whatever the mark says.
-  // An unreadable mark throws: neither adding nor overwriting would be safe.
-  const accumulated =
-    row && !generatedNow && (await marks.has(userId, monthDate, lineId))
-      ? row.amount
-      : 0;
+  // Read before anything else changes. Unreadable throws: neither adding nor
+  // overwriting would be safe.
+  const mark = await marks.get(userId, monthDate, lineId);
+  const bornNow = !row || generatedNow;
   if (!row) {
     await api.addExpenseToMonth(userId, month.id, lineId);
     month = (await api.getMonthByDate(userId, monthDate)) as Month;
@@ -176,7 +184,29 @@ async function write(
     }
   }
 
-  const newMonthTotal = accumulated + amount;
+  // The API seeds a row with a projection, and nothing in the row tells it from
+  // real spending. It is overwritten when it was born in this call, when the
+  // bot never wrote it, or when it still holds the amount it had before a first
+  // write that was not confirmed: that write never landed. Otherwise add.
+  const replaces = bornNow || mark === null || mark === row.amount;
+  const newMonthTotal = replaces ? amount : row.amount + amount;
+
+  // Saved before the row is written, so that a write that lands but times out
+  // is still known. A replacing write keeps the seed, for the row to show
+  // whether it landed. If the purchase equals the seed the row cannot show it,
+  // so it is 'done' beforehand: should the write fail, the next one adds and
+  // the month reads high. That is deliberate, a month that reads high is seen
+  // and corrected and one that reads low is not. Do not "fix" it.
+  // Nothing is written yet, so a mark that cannot be saved fails the call.
+  if (replaces || mark !== 'done') {
+    await marks.set(
+      userId,
+      monthDate,
+      lineId,
+      replaces && row.amount !== newMonthTotal ? row.amount : 'done',
+    );
+  }
+
   await api.updateMonthExpense(userId, month.id, row.id, {
     amount: newMonthTotal,
     // The cash rule's flag. An account purchase has already left the account;
@@ -186,11 +216,10 @@ async function write(
       : { creditCard: false, paid: true }),
   });
 
-  // Only after the row is written, so that a retry of a failed write still
-  // overwrites. From here on the purchase is registered: reporting a failure
-  // would have it registered twice.
+  // From here on the purchase is registered: reporting a failure would have it
+  // registered twice. A mark left pending still reads right.
   try {
-    await marks.set(userId, monthDate, lineId);
+    await marks.set(userId, monthDate, lineId, 'done');
   } catch (error) {
     logger.warn(`Could not mark line ${lineId} in ${monthDate}: ${error}`);
   }

@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/require-await */
 import type { FinanceApiService } from '../finance-api/finance-api.service';
 import {
+  MonthMark,
   MonthMarks,
   registerExpense,
   RegisterExpenseInput,
@@ -83,24 +84,27 @@ function fakeApi({
   return api;
 }
 
-// The marker store, in memory. `written` lists what the bot has already
-// written before the test starts, as "userId:month:expenseId".
-function fakeMarks(written: string[] = []) {
-  const keys = new Set(written);
+// The mark store, in memory, keyed "userId:month:expenseId".
+function fakeMarks(initial: Record<string, MonthMark> = {}) {
+  const values = new Map(Object.entries(initial));
   const key = (userId: number, month: string, expenseId: number) =>
     `${userId}:${month}:${expenseId}`;
   return {
-    has: jest.fn<Promise<boolean>, [number, string, number]>(async (...args) =>
-      keys.has(key(...args)),
+    values,
+    get: jest.fn<Promise<MonthMark | null>, [number, string, number]>(
+      async (...args) => values.get(key(...args)) ?? null,
     ),
-    set: jest.fn<Promise<void>, [number, string, number]>(async (...args) => {
-      keys.add(key(...args));
-    }),
-  } satisfies MonthMarks;
+    set: jest.fn<Promise<void>, [number, string, number, MonthMark]>(
+      async (userId, month, expenseId, mark) => {
+        values.set(key(userId, month, expenseId), mark);
+      },
+    ),
+  } satisfies MonthMarks & { values: Map<string, MonthMark> };
 }
 
-// The bot has already written line 30 in December.
-const alreadyWritten = () => fakeMarks(['1:2026-12-01:30']);
+// December's mark of line 30, and the one of a bot that has already written it.
+const DECEMBER = '1:2026-12-01:30';
+const alreadyWritten = () => fakeMarks({ [DECEMBER]: 'done' });
 
 const register = (
   api: ReturnType<typeof fakeApi>,
@@ -382,37 +386,137 @@ describe('registerExpense', () => {
     const result = await register(api, { date: new Date(2027, 0, 3) }, marks);
 
     expect(result.newMonthTotal).toBe(80000);
-    expect(marks.set).toHaveBeenCalledWith(1, '2027-01-01', 30);
-  });
-
-  it('does not mark a line whose row could not be written', async () => {
-    const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
-    api.updateMonthExpense.mockRejectedValueOnce(httpError(500));
-    const marks = fakeMarks();
-
-    await expect(register(api, {}, marks)).rejects.toThrow('HTTP 500');
-    const retry = await register(api, {}, marks);
-
-    expect(retry.newMonthTotal).toBe(80000);
+    expect(marks.values.get('1:2027-01-01:30')).toBe('done');
   });
 
   it('writes nothing over a row when the marker cannot be read', async () => {
     const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
     const marks = fakeMarks();
-    marks.has.mockRejectedValue(new Error('redis down'));
+    marks.get.mockRejectedValue(new Error('redis down'));
 
     await expect(register(api, {}, marks)).rejects.toThrow('redis down');
 
     expect(api.updateMonthExpense).not.toHaveBeenCalled();
   });
 
-  it('still reports the purchase as registered if it cannot be marked', async () => {
-    const api = fakeApi();
-    const marks = fakeMarks();
-    marks.set.mockRejectedValue(new Error('redis down'));
+  describe('the mark of a line in a month', () => {
+    // A month the dashboard generated: line 30 holds a projection.
+    const SEED = 600000;
+    const seeded = () =>
+      fakeApi({
+        expenses: [{ ...existingLine, amount: SEED }],
+        rows: [{ ...existingRow, amount: SEED }],
+      });
 
-    await expect(register(api, {}, marks)).resolves.toMatchObject({
-      newMonthTotal: 80000,
+    // The API applies the write, but the answer never arrives.
+    const timeOutAfterApplying = (api: ReturnType<typeof fakeApi>) => {
+      const apply = api.updateMonthExpense.getMockImplementation()!;
+      api.updateMonthExpense.mockImplementationOnce(async (...args) => {
+        await apply(...args);
+        throw new Error('timeout');
+      });
+    };
+
+    it.each<[string, MonthMark | null, number]>([
+      ['replaces when there is no mark', null, 80000],
+      ['adds when the mark is done', 'done', SEED + 80000],
+      ['replaces when the row still holds the pending seed', SEED, 80000],
+      ['adds when the row differs from the pending seed', 1, SEED + 80000],
+    ])('%s', async (_name, mark, total) => {
+      const marks = fakeMarks(mark === null ? {} : { [DECEMBER]: mark });
+
+      const result = await register(seeded(), {}, marks);
+
+      expect(result.newMonthTotal).toBe(total);
+      expect(marks.values.get(DECEMBER)).toBe('done');
+    });
+
+    it('holds the seed before the row is written', async () => {
+      const api = seeded();
+      const marks = fakeMarks();
+      let during: MonthMark | undefined;
+      api.updateMonthExpense.mockImplementationOnce(async () => {
+        during = marks.values.get(DECEMBER);
+        return {};
+      });
+
+      await register(api, {}, marks);
+
+      expect(during).toBe(SEED);
+    });
+
+    it('replaces on the resend of a first write that never landed', async () => {
+      const api = seeded();
+      const marks = fakeMarks();
+      api.updateMonthExpense.mockRejectedValueOnce(httpError(500));
+
+      await expect(register(api, {}, marks)).rejects.toThrow('HTTP 500');
+
+      await expect(register(api, {}, marks)).resolves.toMatchObject({
+        newMonthTotal: 80000,
+      });
+    });
+
+    it('adds after a first write that landed but timed out', async () => {
+      const api = seeded();
+      const marks = fakeMarks();
+      timeOutAfterApplying(api);
+
+      await expect(register(api, {}, marks)).rejects.toThrow('timeout');
+
+      await expect(
+        register(api, { amount: 20000 }, marks),
+      ).resolves.toMatchObject({ newMonthTotal: 100000 });
+    });
+
+    it('keeps the real spending if the write after that one fails too', async () => {
+      const api = seeded();
+      const marks = fakeMarks();
+      timeOutAfterApplying(api);
+      await expect(register(api, {}, marks)).rejects.toThrow('timeout');
+      api.updateMonthExpense.mockRejectedValueOnce(httpError(500));
+      await expect(register(api, {}, marks)).rejects.toThrow('HTTP 500');
+
+      await expect(
+        register(api, { amount: 20000 }, marks),
+      ).resolves.toMatchObject({ newMonthTotal: 100000 });
+    });
+
+    it('is done before the write when the purchase equals the seed', async () => {
+      const api = seeded();
+      const marks = fakeMarks();
+      api.updateMonthExpense.mockRejectedValueOnce(httpError(500));
+
+      await expect(register(api, { amount: SEED }, marks)).rejects.toThrow();
+
+      expect(marks.values.get(DECEMBER)).toBe('done');
+    });
+
+    it('writes no amount if it cannot be saved first', async () => {
+      const api = seeded();
+      const marks = fakeMarks();
+      marks.set.mockRejectedValue(new Error('redis down'));
+
+      await expect(register(api, {}, marks)).rejects.toThrow('redis down');
+
+      expect(api.updateMonthExpense).not.toHaveBeenCalled();
+    });
+
+    it('still reports the purchase if it cannot be closed afterwards', async () => {
+      const api = seeded();
+      const marks = fakeMarks();
+      const save = marks.set.getMockImplementation()!;
+      marks.set
+        .mockImplementationOnce(save)
+        .mockRejectedValueOnce(new Error('redis down'));
+
+      await expect(register(api, {}, marks)).resolves.toMatchObject({
+        newMonthTotal: 80000,
+      });
+      // Left pending, it still reads right: the row moved off the seed.
+      await expect(
+        register(api, { amount: 20000 }, marks),
+      ).resolves.toMatchObject({ newMonthTotal: 100000 });
     });
   });
 

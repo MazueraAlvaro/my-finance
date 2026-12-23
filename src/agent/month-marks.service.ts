@@ -1,7 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
-import type { MonthMarks } from './expense-writer';
+import type { MonthMark, MonthMarks } from './expense-writer';
 
 // Longer than a month is written to: the month itself plus late entries.
 const TTL_SECONDS = 70 * 24 * 60 * 60;
@@ -31,14 +31,16 @@ export class MonthMarksService implements MonthMarks, OnModuleDestroy {
     return `written:v1:${userId}:${month.slice(0, 7)}:${expenseId}`;
   }
 
-  async has(userId: number, month: string, expenseId: number) {
-    return (await this.redis.exists(this.key(userId, month, expenseId))) === 1;
+  async get(userId: number, month: string, expenseId: number) {
+    const raw = await this.redis.get(this.key(userId, month, expenseId));
+    if (raw === null) return null;
+    return raw === 'done' ? raw : Number(raw);
   }
 
-  async set(userId: number, month: string, expenseId: number) {
+  async set(userId: number, month: string, expenseId: number, mark: MonthMark) {
     await this.redis.set(
       this.key(userId, month, expenseId),
-      '1',
+      String(mark),
       'EX',
       TTL_SECONDS,
     );
