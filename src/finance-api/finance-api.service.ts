@@ -114,6 +114,101 @@ export class FinanceApiService {
     return data;
   }
 
+  async generateMonth(userId: number, date: string): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.post<unknown>(
+        `${this.baseUrl}/months/generate/${date}`,
+        {},
+        {
+          headers: this.headers(userId),
+        },
+      ),
+    );
+    return data;
+  }
+
+  async getExpenses(userId: number): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.get<unknown>(`${this.baseUrl}/expenses`, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async createExpense(
+    userId: number,
+    body: Record<string, unknown>,
+  ): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.post<unknown>(`${this.baseUrl}/expenses`, body, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async updateExpense(
+    userId: number,
+    expenseId: number,
+    body: Record<string, unknown>,
+  ): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.patch<unknown>(`${this.baseUrl}/expenses/${expenseId}`, body, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async addExpenseToMonth(
+    userId: number,
+    monthId: number,
+    expenseId: number,
+  ): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.post<unknown>(
+        `${this.baseUrl}/months/${monthId}/addExpense/${expenseId}`,
+        {},
+        {
+          headers: this.headers(userId),
+        },
+      ),
+    );
+    return data;
+  }
+
+  async updateMonthExpense(
+    userId: number,
+    monthId: number,
+    monthExpenseId: number,
+    body: { amount?: number; paid?: boolean; creditCard?: boolean },
+  ): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.patch<unknown>(
+        `${this.baseUrl}/months/${monthId}/monthExpenses/${monthExpenseId}`,
+        body,
+        {
+          headers: this.headers(userId),
+        },
+      ),
+    );
+    return data;
+  }
+
+  async getBudgetMonth(
+    userId: number,
+    year: number,
+    month: number,
+  ): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.get<unknown>(`${this.baseUrl}/budget/${year}/${month}`, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
   async savePendingMessage(body: {
     rawText: string;
     chatId: string;
