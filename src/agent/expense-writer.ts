@@ -195,10 +195,13 @@ async function write(
 
   // A pending write is told apart by the row moving off its seed, which it
   // cannot do if the purchase equals the seed (a fixed price, seeded with that
-  // very price every month). Zero the row first.
+  // very price every month). Move the seed one peso up first. Not down to 0: if
+  // the write then fails and is never resent, the row must not read low.
   if (replaces && row.amount === amount) {
-    await api.updateMonthExpense(userId, month.id, row.id, { amount: 0 });
-    row.amount = 0;
+    row.amount = amount + 1;
+    await api.updateMonthExpense(userId, month.id, row.id, {
+      amount: row.amount,
+    });
   }
 
   // Saved before the row is written, so that a write that lands but times out

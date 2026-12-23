@@ -515,7 +515,20 @@ describe('registerExpense', () => {
         ).resolves.toMatchObject({ newMonthTotal: PRICE });
       });
 
-      it('zeroes the row, then keeps 0 as the seed, then writes', async () => {
+      it('leaves the row holding the projection if the write is never sent again', async () => {
+        const api = seeded();
+        failPurchaseWrite(api);
+
+        await expect(
+          register(api, { amount: PRICE }, fakeMarks()),
+        ).rejects.toThrow('HTTP 500');
+
+        // One peso above it, and never 0.
+        const month = await api.getMonthByDate();
+        expect(month.monthExpenses[0].amount).toBe(PRICE + 1);
+      });
+
+      it('nudges the row, then keeps that as the seed, then writes', async () => {
         const api = seeded();
         const marks = fakeMarks();
 
@@ -523,15 +536,18 @@ describe('registerExpense', () => {
 
         expect(
           api.updateMonthExpense.mock.calls.map((c) => c[3] as object),
-        ).toEqual([{ amount: 0 }, { amount: PRICE, creditCard: true }]);
-        expect(marks.set.mock.calls.map((c) => c[3])).toEqual([0, 'done']);
-        const [reset, write] = api.updateMonthExpense.mock.invocationCallOrder;
+        ).toEqual([{ amount: PRICE + 1 }, { amount: PRICE, creditCard: true }]);
+        expect(marks.set.mock.calls.map((c) => c[3])).toEqual([
+          PRICE + 1,
+          'done',
+        ]);
+        const [nudge, write] = api.updateMonthExpense.mock.invocationCallOrder;
         const [pending] = marks.set.mock.invocationCallOrder;
-        expect(pending).toBeGreaterThan(reset);
+        expect(pending).toBeGreaterThan(nudge);
         expect(pending).toBeLessThan(write);
       });
 
-      it('records it once if the mark cannot be saved after zeroing', async () => {
+      it('records it once if the mark cannot be saved after the nudge', async () => {
         const api = seeded();
         const marks = fakeMarks();
         marks.set.mockRejectedValueOnce(new Error('redis down'));
@@ -544,7 +560,7 @@ describe('registerExpense', () => {
         ).resolves.toMatchObject({ newMonthTotal: PRICE });
       });
 
-      it('does not zero a row it is adding to', async () => {
+      it('does not nudge a row it is adding to', async () => {
         const api = seeded();
 
         const result = await register(api, { amount: PRICE }, alreadyWritten());
