@@ -31,25 +31,28 @@ npx jest src/app.controller.spec.ts
 
 ## Architecture
 
-This is a **Telegram finance bot** built with NestJS. Users send financial messages (SMS-like text) via Telegram, which are then forwarded to a RabbitMQ queue for downstream processing.
+This is a **Telegram finance bot** built with NestJS. Users send financial messages (SMS-like text) via Telegram, which are processed by a conversational LLM agent that can register expenses and query financial data.
 
 **Data flow:**
 1. User sends text → `TelegramUpdate` (nestjs-telegraf handler)
-2. `TelegramUpdate` calls `SmsIngestionService.receiveSms()`
-3. `SmsIngestionService` creates a `SmsReceivedEvent` with UUID + SHA-256 idempotency key
-4. Event is emitted to RabbitMQ queue `q.sms.received`
-5. Failed messages route to dead letter queue `sms.received.dlq`
+2. `TelegramUpdate` resolves the user via `FinanceApiService` and calls `AgentService.handleMessage()`
+3. `AgentService` retrieves conversation history from Redis, calls `LlmService.chat()`, and runs the tool-use loop
+4. Tools call `FinanceApiService` (register expenses, mark them paid, query the month and the budget)
+5. If the LLM is unavailable, the bot says it cannot help; nothing is stored
 
 **Module structure:**
 - `src/channels/telegram/` — Telegram bot handlers (`@Start`, `@Hears`, `@On('text')`)
-- `src/sms-ingestion/` — RabbitMQ client publishing `SmsReceivedEvent` via `ClientProxy`
+- `src/agent/` — LLM agent loop with tool definitions (`agent.service.ts`, `agent.tools.ts`)
+- `src/llm/` — Anthropic SDK client wrapper (`llm.service.ts`)
+- `src/conversation/` — Redis-backed conversation history (`conversation.service.ts`)
+- `src/finance-api/` — HTTP client to the finance backend
 - `src/events/` — Domain event definitions
 - `src/middleware/` — Telegraf session middleware
 
 **External services (configured via `.env`):**
 - Telegram Bot API — `TELEGRAM_BOT_TOKEN`
-- RabbitMQ — `RABBITMQ_URL`, queues: `RABBITMQ_SMS_RECEIVED_QUEUE` (+ retry + DLQ)
-- OpenAI — `OPENAI_KEY`, `OPENAI_URL` (configured but not yet wired into services)
-- Redis — `REDIS_HOST/PORT/PASSWORD` (configured but not yet used)
+- Anthropic Claude — `ANTHROPIC_API_KEY`, model `claude-sonnet-4-6` (via `LLM_MODEL`)
+- Redis — `REDIS_HOST/PORT/PASSWORD` — stores conversation history (namespace `conversation:v2:<userId>`, TTL 1h)
+- Finance API — `FINANCE_API_URL`, `SERVICE_API_KEY`
 
 **Port:** 3001 (dev), 3000 (Docker)
