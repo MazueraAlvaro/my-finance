@@ -33,7 +33,9 @@ function fakeApi({
   monthExists = true,
   expenses = [] as Line[],
   rows = [] as Row[],
-  seed = 0,
+  // What the estimator seeds a new row with. Without history it is the line's
+  // own amount, which is the default here.
+  seed = undefined as number | undefined,
 } = {}) {
   const lines = expenses.map((line) => ({ ...line }));
   const monthExpenses = rows.map((row) => ({ ...row }));
@@ -66,7 +68,8 @@ function fakeApi({
         if (monthExpenses.some((row) => row.expenseId === expenseId)) {
           throw httpError(403);
         }
-        monthExpenses.push({ id: nextRowId++, expenseId, amount: seed });
+        const amount = seed ?? lines.find((l) => l.id === expenseId)!.amount;
+        monthExpenses.push({ id: nextRowId++, expenseId, amount });
         return {};
       },
     ),
@@ -219,7 +222,7 @@ describe('registerExpense', () => {
     expect(api.createExpense).toHaveBeenCalledWith(1, {
       name: 'Mercado VISA BdO',
       description: 'Registrado desde Telegram',
-      amount: 80000,
+      amount: 0,
       isRecurring: true,
       dueDay: 22,
       startAt: '2026-12-01',
@@ -517,6 +520,48 @@ describe('registerExpense', () => {
       await expect(
         register(api, { amount: 20000 }, marks),
       ).resolves.toMatchObject({ newMonthTotal: 100000 });
+    });
+  });
+
+  describe('a brand new line', () => {
+    it('keeps the seed as pending, and not done, while its row is written', async () => {
+      const api = fakeApi();
+      const marks = fakeMarks();
+      let during: MonthMark | undefined;
+      api.updateMonthExpense.mockImplementationOnce(async () => {
+        during = marks.values.get('1:2026-12-01:77');
+        return {};
+      });
+
+      await register(api, {}, marks);
+
+      expect(during).toBe(0);
+    });
+
+    it('records the purchase once when a failed first write is sent again', async () => {
+      const api = fakeApi();
+      const marks = fakeMarks();
+      api.updateMonthExpense.mockRejectedValueOnce(httpError(500));
+      await expect(register(api, {}, marks)).rejects.toThrow('HTTP 500');
+
+      const retry = await register(api, {}, marks);
+
+      expect(retry.newMonthTotal).toBe(80000);
+      expect(api.createExpense).toHaveBeenCalledTimes(1);
+      expect(api.updateExpense).toHaveBeenLastCalledWith(1, 77, {
+        amount: 80000,
+      });
+    });
+
+    it('gets its amount only after its row is written', async () => {
+      const api = fakeApi();
+
+      await register(api);
+
+      expect(api.updateExpense).toHaveBeenCalledWith(1, 77, { amount: 80000 });
+      expect(api.updateExpense.mock.invocationCallOrder[0]).toBeGreaterThan(
+        api.updateMonthExpense.mock.invocationCallOrder[0],
+      );
     });
   });
 

@@ -152,7 +152,9 @@ async function write(
   line ??= (await api.createExpense(userId, {
     name: input.name.trim(),
     description: BOT_LINE,
-    amount,
+    // The API seeds the row with this amount. At 0 the row can show whether
+    // the first write landed; it gets the real total once it is written.
+    amount: 0,
     // The API's convention: MONTHLY goes with isRecurring.
     isRecurring: true,
     dueDay: date.getDate(),
@@ -226,12 +228,10 @@ async function write(
 
   // The API seeds future months and projects from the line's amount. Failing
   // here must not report the purchase as lost either.
-  if (!createdLine) {
-    try {
-      await api.updateExpense(userId, lineId, { amount: newMonthTotal });
-    } catch (error) {
-      logger.warn(`Could not update the amount of line ${lineId}: ${error}`);
-    }
+  try {
+    await api.updateExpense(userId, lineId, { amount: newMonthTotal });
+  } catch (error) {
+    logger.warn(`Could not update the amount of line ${lineId}: ${error}`);
   }
 
   return {
