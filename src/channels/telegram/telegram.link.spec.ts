@@ -1,11 +1,14 @@
 // The fakes are async like what they stand for, with nothing to await, and
 // loosely typed: only what is asserted is declared.
 /* eslint-disable @typescript-eslint/require-await, @typescript-eslint/no-unsafe-return */
+import { Logger } from '@nestjs/common';
 import { TelegramUpdate } from './telegram.update';
 
 const BAD_CODE = 'Ese código no sirve, genera otro en la app.';
 const UNREACHABLE =
   'No pude comunicarme con el servidor, así que no pude comprobar tu código. El problema no es el código: intenta de nuevo en unos minutos y, si ya venció, genera otro.';
+const LINK_FAILED =
+  'No pude vincular este chat por una falla del servicio. El problema no es el código: intenta más tarde.';
 const ELSEWHERE =
   'Este chat ya está conectado a otra cuenta. Para usarlo con la tuya, desde esa otra cuenta tienen que desconectarlo en Ajustes.';
 const ALREADY =
@@ -99,17 +102,35 @@ describe('TelegramUpdate linking', () => {
     expect(reply.mock.calls).toEqual([[expected]]);
   });
 
+  // Another code would not fix any of these, so none of them blames it.
   it.each([
-    ['a validation error', 400],
-    ['a refused service key', 401],
-  ])('treats %s, which has no reason, as a bad code', async (_name, status) => {
-    const { update, api, reply, command } = setup();
-    api.redeemLinkToken.mockRejectedValue(
-      rejected(status, { statusCode: status, message: 'English prose' }),
-    );
-    await update.onStart(command('ABCDEFGHJK'));
+    ['a validation error', 400, { statusCode: 400, message: ['English'] }],
+    ['a refused service key', 401, { statusCode: 401, message: 'English' }],
+    ['a missing route', 404, { statusCode: 404, message: 'Cannot POST' }],
+    ['a reason it does not know', 409, { reason: 'NEW', message: 'English' }],
+  ])(
+    'does not blame the code for %s, and logs an error',
+    async (_name, status, data) => {
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      const { update, api, reply, command } = setup();
+      api.redeemLinkToken.mockRejectedValue(rejected(status, data));
+      await update.onStart(command('ABCDEFGHJK'));
 
-    expect(reply.mock.calls).toEqual([[BAD_CODE]]);
+      expect(reply.mock.calls).toEqual([[LINK_FAILED]]);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining(`status ${status}`),
+      );
+      error.mockRestore();
+    },
+  );
+
+  it('keeps quiet about such a failure when the payload is not a code', async () => {
+    const { update, api, reply, command } = setup();
+    api.redeemLinkToken.mockRejectedValue(rejected(401, {}));
+    await update.onStart(command('promo'));
+
+    expect(api.redeemLinkToken).toHaveBeenCalled();
+    expect(reply).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -131,6 +152,7 @@ describe('TelegramUpdate linking', () => {
     api.redeemLinkToken.mockRejectedValue(invalid());
     await update.onStart(command('promo'));
 
+    expect(api.redeemLinkToken).toHaveBeenCalled();
     expect(reply).not.toHaveBeenCalled();
   });
 

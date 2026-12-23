@@ -21,6 +21,8 @@ const START_FAILED =
 const BAD_CODE = 'Ese código no sirve, genera otro en la app.';
 const LINK_UNREACHABLE =
   'No pude comunicarme con el servidor, así que no pude comprobar tu código. El problema no es el código: intenta de nuevo en unos minutos y, si ya venció, genera otro.';
+const LINK_FAILED =
+  'No pude vincular este chat por una falla del servicio. El problema no es el código: intenta más tarde.';
 
 // Refusals that another code would not fix.
 const LINK_CONFLICTS: Record<string, string> = {
@@ -194,15 +196,26 @@ export class TelegramUpdate {
       return linked(account);
     } catch (error) {
       const { message, response } = error as AxiosError<{ reason?: string }>;
-      // Never the code itself: it may still be good.
-      this.logger.warn(`Failed to redeem a link code: ${message}`);
-      if (!response || response.status >= 500) return LINK_UNREACHABLE;
+      const status = response?.status;
+      const reason = response?.data?.reason;
+      // Never the code itself in a log: it may still be good.
+      const failure = `Failed to redeem a link code: ${message}`;
 
-      const conflict = LINK_CONFLICTS[response.data?.reason ?? ''];
+      if (!status || status >= 500) {
+        this.logger.warn(failure);
+        return LINK_UNREACHABLE;
+      }
+      const conflict = LINK_CONFLICTS[reason ?? ''];
+      const invalid = reason === 'INVALID_LINK_CODE';
+      // Anything else is ours to fix, such as a wrong key or address.
+      if (conflict || invalid) this.logger.warn(failure);
+      else this.logger.error(failure);
+
       if (conflict) return conflict;
       // Only something shaped like a code is told it failed. The API also
       // takes spaces inside one.
-      return isLinkCodeShaped(code.replace(/\s/g, '')) ? BAD_CODE : undefined;
+      if (!isLinkCodeShaped(code.replace(/\s/g, ''))) return undefined;
+      return invalid ? BAD_CODE : LINK_FAILED;
     }
   }
 
