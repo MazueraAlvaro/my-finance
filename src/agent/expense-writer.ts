@@ -33,6 +33,12 @@ interface Month {
   monthExpenses: Array<{ id: number; expenseId: number; amount: number }>;
 }
 
+// Which lines the bot has already written in which month.
+export interface MonthMarks {
+  has(userId: number, month: string, expenseId: number): Promise<boolean>;
+  set(userId: number, month: string, expenseId: number): Promise<void>;
+}
+
 const logger = new Logger('ExpenseWriter');
 
 // Built from local components: an ISO string would move the day in UTC-5.
@@ -61,6 +67,7 @@ async function ensureMonth(
 
 export async function registerExpense(
   api: FinanceApiService,
+  marks: MonthMarks,
   input: RegisterExpenseInput,
 ): Promise<RegisterExpenseResult> {
   const { userId, amount, date, creditCardId } = input;
@@ -91,10 +98,15 @@ export async function registerExpense(
     month.monthExpenses.find((candidate) => candidate.expenseId === lineId);
 
   let row = findRow();
-  // A row holds real spending only if it was there before this call. One that
-  // the API has just seeded, on adding the line or on generating the month,
-  // carries an estimate that must be overwritten and never added to.
-  const accumulated = row && !generatedNow ? row.amount : 0;
+  // The API seeds a row with a projection, on generating the month or adding
+  // the line, and nothing in the row tells it from real spending. The mark
+  // does: without it this is the bot's first write of the line in the month,
+  // which overwrites. A row born in this call is a seed whatever the mark says.
+  // An unreadable mark throws: neither adding nor overwriting would be safe.
+  const accumulated =
+    row && !generatedNow && (await marks.has(userId, monthDate, lineId))
+      ? row.amount
+      : 0;
   if (!row) {
     await api.addExpenseToMonth(userId, month.id, lineId);
     month = (await api.getMonthByDate(userId, monthDate)) as Month;
@@ -116,9 +128,17 @@ export async function registerExpense(
       : { creditCard: false, paid: true }),
   });
 
-  // The API seeds future months and projects from the line's amount. The
-  // purchase is already written, so failing here must not report it as lost:
-  // registering it again would count it twice.
+  // Only after the row is written, so that a retry of a failed write still
+  // overwrites. From here on the purchase is registered: reporting a failure
+  // would have it registered twice.
+  try {
+    await marks.set(userId, monthDate, lineId);
+  } catch (error) {
+    logger.warn(`Could not mark line ${lineId} in ${monthDate}: ${error}`);
+  }
+
+  // The API seeds future months and projects from the line's amount. Failing
+  // here must not report the purchase as lost either.
   if (!createdLine) {
     try {
       await api.updateExpense(userId, lineId, { amount: newMonthTotal });

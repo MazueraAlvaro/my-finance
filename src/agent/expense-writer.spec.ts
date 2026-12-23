@@ -1,7 +1,11 @@
 // The fake API is async like the real one, with nothing to await.
 /* eslint-disable @typescript-eslint/require-await */
 import type { FinanceApiService } from '../finance-api/finance-api.service';
-import { registerExpense, RegisterExpenseInput } from './expense-writer';
+import {
+  MonthMarks,
+  registerExpense,
+  RegisterExpenseInput,
+} from './expense-writer';
 
 interface Row {
   id: number;
@@ -69,11 +73,31 @@ function fakeApi({
   return api;
 }
 
+// The marker store, in memory. `written` lists what the bot has already
+// written before the test starts, as "userId:month:expenseId".
+function fakeMarks(written: string[] = []) {
+  const keys = new Set(written);
+  const key = (userId: number, month: string, expenseId: number) =>
+    `${userId}:${month}:${expenseId}`;
+  return {
+    has: jest.fn<Promise<boolean>, [number, string, number]>(async (...args) =>
+      keys.has(key(...args)),
+    ),
+    set: jest.fn<Promise<void>, [number, string, number]>(async (...args) => {
+      keys.add(key(...args));
+    }),
+  } satisfies MonthMarks;
+}
+
+// The bot has already written line 30 in December.
+const alreadyWritten = () => fakeMarks(['1:2026-12-01:30']);
+
 const register = (
   api: ReturnType<typeof fakeApi>,
   overrides: Partial<RegisterExpenseInput> = {},
+  marks = fakeMarks(),
 ) =>
-  registerExpense(api as unknown as FinanceApiService, {
+  registerExpense(api as unknown as FinanceApiService, marks, {
     userId: 1,
     name: 'Mercado VISA BdO',
     amount: 80000,
@@ -131,7 +155,11 @@ describe('registerExpense', () => {
   it('reuses an existing expense line and adds to its month row', async () => {
     const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
 
-    const result = await register(api, { name: '  mercado visa bdo ' });
+    const result = await register(
+      api,
+      { name: '  mercado visa bdo ' },
+      alreadyWritten(),
+    );
 
     expect(api.createExpense).not.toHaveBeenCalled();
     expect(api.updateMonthExpense).toHaveBeenCalledWith(1, MONTH_ID, 400, {
@@ -238,8 +266,10 @@ describe('registerExpense', () => {
   it('sums a second registration of the same kind on the same day', async () => {
     const api = fakeApi();
 
-    await register(api);
-    const second = await register(api, { amount: 20000 });
+    const marks = fakeMarks();
+
+    await register(api, {}, marks);
+    const second = await register(api, { amount: 20000 }, marks);
 
     expect(api.createExpense).toHaveBeenCalledTimes(1);
     expect(api.addExpenseToMonth).toHaveBeenCalledTimes(1);
@@ -253,7 +283,7 @@ describe('registerExpense', () => {
   it('keeps the amount of the line at the latest month total', async () => {
     const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
 
-    await register(api);
+    await register(api, {}, alreadyWritten());
 
     expect(api.updateExpense).toHaveBeenCalledWith(1, 30, { amount: 200000 });
   });
@@ -262,8 +292,97 @@ describe('registerExpense', () => {
     const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
     api.updateExpense.mockRejectedValue(httpError(500));
 
-    await expect(register(api)).resolves.toMatchObject({
+    await expect(register(api, {}, alreadyWritten())).resolves.toMatchObject({
       newMonthTotal: 200000,
+    });
+  });
+
+  it('replaces a seeded projection on the first write of the month', async () => {
+    // The owner opened the dashboard: the month already holds a projection.
+    const api = fakeApi({
+      expenses: [{ ...existingLine, amount: 600000 }],
+      rows: [{ ...existingRow, amount: 600000 }],
+    });
+
+    const result = await register(api);
+
+    expect(api.updateMonthExpense).toHaveBeenCalledWith(1, MONTH_ID, 400, {
+      amount: 80000,
+      creditCard: true,
+    });
+    expect(result.newMonthTotal).toBe(80000);
+  });
+
+  it('adds to the row on the second write of the same line in the month', async () => {
+    const api = fakeApi({
+      expenses: [{ ...existingLine, amount: 600000 }],
+      rows: [{ ...existingRow, amount: 600000 }],
+    });
+    const marks = fakeMarks();
+
+    await register(api, {}, marks);
+    const second = await register(api, { amount: 20000 }, marks);
+
+    expect(second.newMonthTotal).toBe(100000);
+  });
+
+  it('marks each line on its own', async () => {
+    const api = fakeApi({
+      expenses: [
+        { id: 30, name: 'Mercado VISA BdO', amount: 600000 },
+        { id: 31, name: 'Restaurantes VISA BdO', amount: 300000 },
+      ],
+      rows: [
+        { id: 400, expenseId: 30, amount: 600000 },
+        { id: 401, expenseId: 31, amount: 300000 },
+      ],
+    });
+    const marks = fakeMarks();
+
+    await register(api, { name: 'Restaurantes VISA BdO' }, marks);
+    const result = await register(api, { amount: 50000 }, marks);
+
+    expect(result.newMonthTotal).toBe(50000);
+  });
+
+  it('marks the line under the month of the purchase', async () => {
+    const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
+    const marks = alreadyWritten();
+
+    const result = await register(api, { date: new Date(2027, 0, 3) }, marks);
+
+    expect(result.newMonthTotal).toBe(80000);
+    expect(marks.set).toHaveBeenCalledWith(1, '2027-01-01', 30);
+  });
+
+  it('does not mark a line whose row could not be written', async () => {
+    const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
+    api.updateMonthExpense.mockRejectedValueOnce(httpError(500));
+    const marks = fakeMarks();
+
+    await expect(register(api, {}, marks)).rejects.toThrow('HTTP 500');
+    const retry = await register(api, {}, marks);
+
+    expect(retry.newMonthTotal).toBe(80000);
+  });
+
+  it('writes nothing over a row when the marker cannot be read', async () => {
+    const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
+    const marks = fakeMarks();
+    marks.has.mockRejectedValue(new Error('redis down'));
+
+    await expect(register(api, {}, marks)).rejects.toThrow('redis down');
+
+    expect(api.updateMonthExpense).not.toHaveBeenCalled();
+  });
+
+  it('still reports the purchase as registered if it cannot be marked', async () => {
+    const api = fakeApi();
+    const marks = fakeMarks();
+    marks.set.mockRejectedValue(new Error('redis down'));
+
+    await expect(register(api, {}, marks)).resolves.toMatchObject({
+      newMonthTotal: 80000,
     });
   });
 });
