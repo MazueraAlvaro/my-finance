@@ -58,6 +58,7 @@ Preguntar de dónde salió la plata:
 Marcar pagado ("ya pagué el arriendo"): busca la fila con \`list_month_expenses\` y márcala con \`mark_expense_paid\`. No lo registres como gasto nuevo.
 
 Cómo va el mes: usa \`budget_status\`, y \`list_month_expenses\` para lo que falta por pagar.
+- Para cualquier pregunta sobre el mes llama \`budget_status\` antes de contestar, aunque creas saber la respuesta. Nunca cites cifras de un mensaje anterior: pueden haber cambiado.
 - cash.cashLeft positivo es lo que sobra de lo recibido; negativo, lo que falta. freeAmount es otra cifra: lo libre según el plan del mes.
 - En las tarjetas, declared y baseline (lo que suele pagarse) no se suman. Con baseline 0 no hay histórico. Con figures null no hay cifras, que no es cero.
 - Si el extracto es un rango, nombra los dos meses ("enero o febrero, según el corte"), nunca uno solo.
@@ -83,6 +84,8 @@ interface Turn {
   failed: Array<{ name: string; amount: number; unknown: boolean }>;
   // What else the code has to say.
   notes: string[];
+  // Whether a write may or may not have been applied.
+  inDoubt: boolean;
   // Names of the rows listed, by id.
   rowNames: Map<number, string>;
   // The months asked about that do not close, by `year-month`.
@@ -91,6 +94,31 @@ interface Turn {
 
 const sameName = (a: string, b: string) =>
   a.trim().toLocaleLowerCase('es') === b.trim().toLocaleLowerCase('es');
+
+// The attempts that did not register, or may have.
+function failureLines(turn: Turn): string[] {
+  const lines: string[] = [];
+  // A failed attempt that was then retried successfully is not news.
+  const retries = [...turn.registered];
+  for (const attempt of turn.failed) {
+    const retry = retries.findIndex(
+      (result) =>
+        result.amount === attempt.amount &&
+        sameName(result.lineName, attempt.name),
+    );
+    if (retry >= 0 && !attempt.unknown) {
+      retries.splice(retry, 1);
+      continue;
+    }
+    const what = `${pesos(attempt.amount)} en «${attempt.name}»`;
+    lines.push(
+      attempt.unknown
+        ? `El registro de ${what} puede haber quedado guardado. Revisa el dashboard antes de enviarlo de nuevo.`
+        : `El intento de registrar ${what} no se guardó.`,
+    );
+  }
+  return lines;
+}
 
 function record(
   turn: Turn,
@@ -107,6 +135,8 @@ function record(
       month?: CalendarMonth;
       freeAmount?: number;
     };
+
+  if (outcome === 'unknown') turn.inDoubt = true;
 
   for (const row of expenses ?? []) {
     if (row.name) turn.rowNames.set(row.monthExpenseId, row.name);
@@ -180,6 +210,7 @@ export class AgentService {
       registered: [],
       failed: [],
       notes: [],
+      inDoubt: false,
       rowNames: new Map(),
       askedShort: new Map(),
     };
@@ -214,7 +245,7 @@ export class AgentService {
           return this.reportRegistrations(userId, userMessage, turn, rest);
         }
         if (!textBlock?.text && wrote) {
-          return this.closeAfterWrite(userId, userMessage, turn);
+          return this.closeAfterWrite(userId, userMessage, turn, false);
         }
         const notices = await this.askedNotices(userId, turn);
         const reply = [
@@ -315,25 +346,7 @@ export class AgentService {
       blocks.push(buildReply({ ...result, expenseTypeName }, figures, today));
     }
 
-    // A failed attempt that was then retried successfully is not news.
-    const retries = [...turn.registered];
-    for (const attempt of turn.failed) {
-      const retry = retries.findIndex(
-        (result) =>
-          result.amount === attempt.amount &&
-          sameName(result.lineName, attempt.name),
-      );
-      if (retry >= 0 && !attempt.unknown) {
-        retries.splice(retry, 1);
-        continue;
-      }
-      const what = `${pesos(attempt.amount)} en «${attempt.name}»`;
-      blocks.push(
-        attempt.unknown
-          ? `El registro de ${what} puede haber quedado guardado. Revisa el dashboard antes de enviarlo de nuevo.`
-          : `El intento de registrar ${what} no se guardó.`,
-      );
-    }
+    blocks.push(...failureLines(turn));
     blocks.push(...turn.notes);
     if (rest) blocks.push(rest);
     blocks.push(...(await this.askedNotices(userId, turn)));
@@ -350,7 +363,15 @@ export class AgentService {
   private async askedNotices(userId: number, turn: Turn): Promise<string[]> {
     const notices: string[] = [];
     for (const { freeAmount, ...month } of turn.askedShort.values()) {
-      notices.push(planShortNotice(freeAmount, month));
+      const prefix = `${month.year}-${String(month.month).padStart(2, '0')}-`;
+      const given = turn.registered.some(
+        (result) =>
+          result.paidWith === 'cuenta' &&
+          result.date.startsWith(prefix) &&
+          !result.figuresUnavailable &&
+          result.freeAmount! < 0,
+      );
+      notices.push(planShortNotice(freeAmount, month, new Date(), given));
       await this.conversation.markPlanShortTold(userId, month);
     }
     return notices;
@@ -423,6 +444,8 @@ export class AgentService {
     userId: number,
     userMessage: string,
     turn: Turn,
+    // False when the model finished and only had nothing to add.
+    cutShort = true,
   ): Promise<string> {
     // What is known to be saved is said; only the rest is in doubt.
     if (turn.registered.length > 0) {
@@ -433,11 +456,19 @@ export class AgentService {
         'No pude terminar el resto de tu mensaje. Revisa el dashboard antes de repetirlo.',
       );
     }
-    const reply = [
-      'No pude terminar la respuesta, pero el cambio pudo haber quedado ' +
-        'guardado. Revisa el dashboard antes de enviarlo de nuevo.',
-      ...(await this.askedNotices(userId, turn)),
-    ].join('\n\n');
+    const blocks = [...failureLines(turn), ...turn.notes];
+    // Doubt only where there is some: sending the owner to check something
+    // that is known to be saved helps nobody.
+    if (turn.notes.length === 0 || turn.inDoubt) {
+      blocks.push(
+        'No pude terminar la respuesta, pero el cambio pudo haber quedado ' +
+          'guardado. Revisa el dashboard antes de enviarlo de nuevo.',
+      );
+    } else if (cutShort) {
+      blocks.push('No pude terminar el resto de tu mensaje.');
+    }
+    blocks.push(...(await this.askedNotices(userId, turn)));
+    const reply = blocks.join('\n\n');
     await this.conversation.addMessages(String(userId), [
       { role: 'user', content: userMessage },
       { role: 'assistant', content: reply },

@@ -130,6 +130,15 @@ describe('the system prompt', () => {
     expect(prompt).toContain('(id 3)');
   });
 
+  it('has the model read the month again before talking about it', () => {
+    const prompt = buildSystemPrompt();
+
+    expect(prompt).toContain(
+      'llama `budget_status` antes de contestar, aunque creas saber la respuesta',
+    );
+    expect(prompt).toContain('Nunca cites cifras de un mensaje anterior');
+  });
+
   // Run under a zone behind UTC and one ahead: each catches one side.
   it('dates today from local components', () => {
     for (const [now, day] of [
@@ -266,7 +275,11 @@ describe('the reply to a registration', () => {
 });
 
 describe('the cash warning', () => {
-  const run = (options: { received?: number; alerted?: boolean }) => {
+  const run = (options: {
+    received?: number;
+    alerted?: boolean;
+    free?: number;
+  }) => {
     const world = setup([purchase(), say('ok')], options);
     return { ...world, reply: world.agent.handleMessage(7, 'gasté 80 mil') };
   };
@@ -279,14 +292,25 @@ describe('the cash warning', () => {
   });
 
   it('stays quiet while the money is enough, however negative the free amount', async () => {
-    const { reply, conversation, api } = run({ received: 100000 });
-    api.getBudgetMonth.mockResolvedValue({
-      freeAmount: -651254,
-      cardPayments: [],
-    });
+    const { reply, conversation } = run({ received: 100000, free: -651254 });
 
-    await expect(reply).resolves.not.toContain('⚠️');
+    const text = await reply;
+
+    expect(text).toContain('−$651.254');
+    expect(text).not.toContain('⚠️');
     expect(conversation.markAlertedToday).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet when it was already short and had warned today', async () => {
+    const world = setup([purchase(), say('ok')], {
+      received: 50000,
+      alerted: true,
+    });
+    world.rows.push({ id: 9, expenseId: 1, amount: 60000 });
+
+    await expect(
+      world.agent.handleMessage(7, 'gasté 80 mil'),
+    ).resolves.not.toContain('⚠️');
   });
 
   // The month is read before the write, so a failed read there hides whether
@@ -322,6 +346,8 @@ describe('the cash warning', () => {
 describe('the month as planned does not close', () => {
   const NOTICE =
     'Ojo: como está planeado, este mes no cierra: lo que sale supera a lo que entra en $651.254.';
+  const PLAN =
+    'Ojo: como está planeado, este mes no cierra. Es el plan del mes completo, no la plata que tienes hoy.';
   const short = { free: -651254 };
   const count = (reply: string) => reply.split('no cierra').length - 1;
   const december = { year: 2026, month: 12 };
@@ -331,7 +357,7 @@ describe('the month as planned does not close', () => {
 
     const reply = await agent.handleMessage(7, 'gasté 80 mil');
 
-    expect(reply).toContain(NOTICE);
+    expect(reply).toContain(PLAN);
     expect(conversation.markPlanShortTold).toHaveBeenCalledWith(7, december);
   });
 
@@ -409,6 +435,8 @@ describe('the month as planned does not close', () => {
 
     expect(count(reply)).toBe(1);
     expect(reply).toContain('Vas así.');
+    expect(reply.split('$651.254')).toHaveLength(2);
+    expect(reply).toContain(PLAN);
   });
 
   it('is kept when the turn breaks after a write', async () => {
@@ -429,5 +457,66 @@ describe('the month as planned does not close', () => {
     const reply = await agent.handleMessage(7, 'x');
 
     expect(reply).toContain(NOTICE);
+  });
+});
+
+describe('a turn that ends without the model after marking a row', () => {
+  const DONE = 'Marqué «Arriendo» como pagado.';
+  const CUT = 'No pude terminar el resto de tu mensaje.';
+  const DOUBT =
+    'No pude terminar la respuesta, pero el cambio pudo haber quedado ' +
+    'guardado. Revisa el dashboard antes de enviarlo de nuevo.';
+  const mark = [
+    call('list_month_expenses', {}),
+    call('mark_expense_paid', { monthId: 12, monthExpenseId: 9 }),
+  ];
+  const world = (...rest: unknown[]) => {
+    const made = setup([...mark, ...rest]);
+    made.rows.push({
+      id: 9,
+      expenseId: 1,
+      amount: 5,
+      expense: { name: 'Arriendo' },
+    });
+    return made;
+  };
+  const timeout = () =>
+    Object.assign(new Error('timeout'), {
+      code: 'ECONNABORTED',
+      config: { method: 'patch' },
+    });
+
+  it('says it was marked, with no doubt, when the model says nothing', async () => {
+    const { agent, stored } = world(say(''));
+
+    const reply = await agent.handleMessage(7, 'pagué el arriendo');
+
+    expect(reply).toBe(DONE);
+    expect(stored[1]).toEqual({ role: 'assistant', content: DONE });
+  });
+
+  it('says it was marked, and that the rest was cut, when the model fails', async () => {
+    const { agent } = world();
+
+    await expect(agent.handleMessage(7, 'pagué el arriendo')).resolves.toBe(
+      `${DONE}\n\n${CUT}`,
+    );
+  });
+
+  it('says what did not register beside what was marked', async () => {
+    const { agent } = world(purchase({ paidWith: '99' }), say(''));
+
+    await expect(agent.handleMessage(7, 'x')).resolves.toBe(
+      `El intento de registrar $80.000 en «Mercado cuenta» no se guardó.\n\n${DONE}`,
+    );
+  });
+
+  it('keeps the doubt when the outcome is unknown', async () => {
+    const { agent, api } = world(say(''));
+    api.updateMonthExpense.mockRejectedValue(timeout());
+
+    await expect(agent.handleMessage(7, 'x')).resolves.toBe(
+      `No sé si «Arriendo» quedó como pagado. Revisa el dashboard.\n\n${DOUBT}`,
+    );
   });
 });

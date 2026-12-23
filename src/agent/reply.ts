@@ -62,11 +62,19 @@ export function planShortNotice(
   freeAmount: number,
   { year, month }: CalendarMonth,
   today = new Date(),
+  // The line above already gave the negative free amount.
+  figureGiven = false,
 ): string {
   const current =
     year === today.getFullYear() && month === today.getMonth() + 1;
   const otherYear = year === today.getFullYear() ? '' : ` de ${year}`;
   const which = current ? 'este mes' : `${MONTHS[month - 1]}${otherYear}`;
+  if (figureGiven) {
+    return (
+      `Ojo: como está planeado, ${which} no cierra. Es el plan del mes ` +
+      'completo, no la plata que tienes hoy.'
+    );
+  }
   return (
     `Ojo: como está planeado, ${which} no cierra: lo que sale supera a lo ` +
     `que entra en ${pesos(-freeAmount)}.`
@@ -178,7 +186,10 @@ export function buildReply(
   }
 
   if (figures.planShort) {
-    lines.push(planShortNotice(figures.freeAmount, { year, month }, today));
+    // An account line has just said that the free amount is negative.
+    lines.push(
+      planShortNotice(figures.freeAmount, { year, month }, today, !byCard),
+    );
   }
 
   if (figures.alert && figures.cashAfter !== null) {

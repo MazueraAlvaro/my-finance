@@ -195,12 +195,23 @@ describe('buildReply', () => {
     ).not.toContain('no cierra');
   });
 
-  it('does not append the alert when it was already negative', () => {
+  // Whether it is due is decided before: see agent.service.
+  it('appends no warning without the alert flag, however short the cash is', () => {
     const text = reply(
       registration(),
-      figures({ cashBefore: -30000, cashAfter: -110000, alert: false }),
+      figures({ cashAfter: -110000, alert: false }),
     );
 
     expect(text).not.toContain('⚠️');
+  });
+
+  it('does not repeat the figure the account line has just given', () => {
+    expect(
+      reply(registration(), figures({ freeAmount: -651254, planShort: true })),
+    ).toBe(
+      'Listo: $80.000 de la cuenta, hoy, en la línea «Mercado cuenta».\n' +
+        'Lo libre de este mes queda en −$651.254.\n' +
+        'Ojo: como está planeado, este mes no cierra. Es el plan del mes completo, no la plata que tienes hoy.',
+    );
   });
 });
