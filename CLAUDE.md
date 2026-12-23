@@ -41,7 +41,7 @@ This is a **Telegram finance bot** built with NestJS. Users send financial messa
 5. If the LLM is unavailable, the bot says it cannot help; nothing is stored
 
 **Module structure:**
-- `src/channels/telegram/` — Telegram bot handlers (`@Start`, `@Hears`, `@On('text')`)
+- `src/channels/telegram/` — Telegram bot handlers (`@Start`, `@Command('vincular')`, `@On('text')`)
 - `src/agent/` — LLM agent loop with tool definitions (`agent.service.ts`, `agent.tools.ts`)
 - `src/llm/` — Anthropic SDK client wrapper (`llm.service.ts`)
 - `src/conversation/` — Redis-backed conversation history (`conversation.service.ts`)
