@@ -621,7 +621,9 @@ Dice qué hace el bot (registrar, marcar pagado, contar cómo va el mes), que pr
 **Dos instrucciones que el prompt DEBE llevar, porque sin ellas los botones de la Tarea 7 no sirven:**
 
 1. Cuando vaya a preguntar de dónde salió la plata, el modelo **debe** llamar `get_cards_and_accounts` con `askingPayment: true`. Ese indicador es lo único que hace aparecer el teclado, y si el modelo lo omite la pérdida es **indetectable por construcción**: no hay señal que distinga "preguntó sin el indicador" de "no preguntó", así que ningún registro puede delatarlo. El prompt es la única mitigación.
-2. Cuando el dueño conteste tocando un botón, el texto que llega trae el medio de pago tal cual lo puso el teclado; el modelo debe pasar `'cuenta'` para la cuenta de ahorros y el id numérico para una tarjeta, no el texto visible del botón. No menciona notificaciones bancarias ni transacciones.
+2. Cuando el dueño conteste tocando un botón, el texto que llega trae el medio de pago tal cual lo puso el teclado; el modelo debe pasar `'cuenta'` para la cuenta de ahorros y el id numérico para una tarjeta, no el texto visible del botón.
+
+**Y una regla sobre el prompt entero, no sobre esos dos puntos:** no menciona notificaciones bancarias ni transacciones. El pipeline que las producía está abandonado y las seis herramientas que las leían ya no existen.
 
 El prompt que hay HOY todavía describe las seis herramientas borradas y le ordena al modelo llamar `register_transaction` "de inmediato". **La rama no funciona hasta que este paso aterrice**, y por eso no se despliega antes.
 
