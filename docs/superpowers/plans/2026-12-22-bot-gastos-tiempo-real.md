@@ -556,7 +556,23 @@ git commit -m "feat(telegram): answer the card question with one tap"
 **Interfaces:**
 - Consumes: todo lo de la Tarea 4.
 - Produces:
-  - `buildReply(result: RegisterExpenseResult, figures: ReplyFigures): string`, donde `ReplyFigures = { freeAmount: number; statement: StatementMonth | null; consumption: Array<{ declared: number; baseline: number }>; alert: boolean }` — **`consumption` es una LISTA**: un rango de extracto trae dos entradas, una por mes candidato, y `baseline` puede ser 0 legítimamente.
+  - `buildReply(result: RegisterExpenseResult, figures: ReplyFigures): string`, donde
+
+```ts
+type ReplyFigures = {
+  freeAmount: number;
+  cashBefore: number | null;           // null cuando el mes no se pudo leer; distinto de 0
+  statement: StatementMonth | null;
+  consumption: Array<{
+    year: number;
+    month: number;
+    figures: { declared: number; baseline: number } | null;
+  }>;
+  alert: boolean;
+};
+```
+
+  Esta es la forma que la Tarea 6 YA devuelve; verificada contra `tool-handlers.ts`. Tres cosas que se rompen si se leen mal: **`consumption` es una lista** con una entrada por mes candidato del extracto (dos si es un rango, y §7.2a prohíbe colapsarlas), cada entrada trae su propio `year`/`month`; **`figures` puede ser `null`** dentro de una entrada, que no es lo mismo que `{declared: 0, baseline: 0}`; y **`baseline` puede ser 0 legítimamente con `declared > 0`**, así que la respuesta no puede decir "de los ~$0 que sueles pagar".
   - En `ConversationService`: `wasAlertedToday(userId: number): Promise<boolean>` y `markAlertedToday(userId: number): Promise<void>`, sobre la clave `alert:<userId>:<YYYY-MM-DD>` con TTL de 48 horas. Es lo que alimenta el tercer parámetro de `shouldAlert`; sin esa marca el aviso no puede respetar el tope de una vez al día.
 
 - [ ] **Step 1: Write the failing tests**
@@ -586,6 +602,8 @@ Expected: FAIL — `Cannot find module './reply'`.
 
 Montos en pesos colombianos con separador de miles. El formato de las respuestas está en §7.2 del diseño; el texto exacto es del constructor, con dos reglas que no se mueven: el monto aparece siempre, y el mes del extracto solo se nombra cuando `statement.kind === 'exact'`.
 
+**Quién redacta la respuesta de un registro:** `agent.service` intercepta el resultado de `register_expense` y arma la respuesta con `buildReply`. El texto que el modelo escriba por su cuenta no es lo que ve el dueño para un registro. Razón: §7.2a y §7.4 son reglas sobre qué se puede y no se puede afirmar de una cifra de plata, y una regla así vive en código, no en la redacción de un prompt. Para todo lo demás (preguntas, aclaraciones, marcar pagado) responde el modelo.
+
 - [ ] **Step 4: Add the daily alert marker in `src/conversation/conversation.service.ts`**
 
 Dos métodos sobre la misma conexión de Redis que ya usa el historial, con la fecha en componentes locales. Pruebas en `src/conversation/conversation.service.spec.ts`:
@@ -598,7 +616,20 @@ it('keys the marker by day, so yesterday does not count');
 
 - [ ] **Step 5: Rewrite `buildSystemPrompt` in `src/agent/agent.service.ts`**
 
-Dice qué hace el bot (registrar, marcar pagado, contar cómo va el mes), que pregunta solo de dónde sale la plata, y que asume fecha, línea y tipo diciéndolo. No menciona notificaciones bancarias ni transacciones. Conserva `const today = new Date()...` para que el modelo sepa la fecha.
+Dice qué hace el bot (registrar, marcar pagado, contar cómo va el mes), que pregunta solo de dónde sale la plata, y que asume fecha, línea y tipo diciéndolo. No menciona notificaciones bancarias ni transacciones.
+
+El prompt que hay HOY todavía describe las seis herramientas borradas y le ordena al modelo llamar `register_transaction` "de inmediato". **La rama no funciona hasta que este paso aterrice**, y por eso no se despliega antes.
+
+La fecha va en **componentes locales**, nunca `toISOString()`: con UTC-5 eso nombra mañana después de las 19:00, y el mes siguiente el día 31. Es el mismo cuidado que tienen las Tareas 4, 5 y 6, y el prompt es el último sitio donde faltaba.
+
+Una prueba más, para que el prompt y las herramientas no puedan volver a separarse:
+
+```ts
+it('names every tool it exposes and none that it does not', () => {
+  // los cinco nombres de agentTools presentes en buildSystemPrompt()
+  // y ninguno de los seis viejos
+});
+```
 
 - [ ] **Step 6: Run the tests to verify they pass**
 
