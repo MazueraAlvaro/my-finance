@@ -65,7 +65,7 @@ Preguntar de dónde salió la plata:
 - Pregunta por un solo gasto a la vez.
 - Un botón de tarjeta llega como "Con la tarjeta VISA (id 3)": paidWith es el número del id, 3, no el texto. El de la cuenta llega como "cuenta": paidWith es "cuenta".
 
-Marcar pagado ("ya pagué el arriendo"): busca la fila con \`list_month_expenses\` y márcala con \`mark_expense_paid\`. No lo registres como gasto nuevo.
+Marcar pagado ("ya pagué el arriendo"): busca la fila con \`list_month_expenses\` y márcala con \`mark_expense_paid\`. No lo registres como gasto nuevo. La confirmación la escribe el sistema y va antes de tu texto: no la repitas.
 
 Cómo va el mes: usa \`budget_status\`, y \`list_month_expenses\` para lo que falta por pagar.
 - Para cualquier pregunta sobre el mes llama \`budget_status\` antes de contestar, aunque creas saber la respuesta. Nunca cites cifras de un mensaje anterior: pueden haber cambiado.
@@ -98,6 +98,8 @@ interface Turn {
   inDoubt: boolean;
   // Names of the rows listed, by id.
   rowNames: Map<number, string>;
+  // The amount a row had before a mark gave it another one, by id.
+  replaced: Map<number, number>;
   // The months asked about that do not close, by `year-month`.
   askedShort: Map<string, CalendarMonth & { freeAmount: number }>;
   // The card list was read and no row of it is marked as an account.
@@ -180,16 +182,20 @@ function record(
   }
 
   if (block.name === 'mark_expense_paid') {
-    const name = turn.rowNames.get(args.monthExpenseId as number);
+    const id = args.monthExpenseId as number;
+    const name = turn.rowNames.get(id);
     const what = name ? `«${name}»` : 'un gasto';
-    if (markedPaid) {
-      // Validated by the handler: it did not write anything else.
-      const paid =
-        typeof args.amount === 'number' ? ` por ${pesos(args.amount)}` : '';
-      turn.notes.push(`Marqué ${what} como pagado${paid}.`);
-    } else if (outcome === 'unknown') {
+    const before = turn.replaced.get(id);
+    // Validated by the handler: it did not write anything else.
+    const amount =
+      typeof args.amount === 'number'
+        ? ` por ${pesos(args.amount)}` +
+          (before === undefined ? '' : ` (antes ${pesos(before)})`)
+        : '';
+    if (markedPaid) turn.notes.push(`Marqué ${what} como pagado${amount}.`);
+    else if (outcome === 'unknown') {
       turn.notes.push(
-        `No sé si ${what} quedó como pagado. Revisa el dashboard.`,
+        `No sé si ${what} quedó como pagado${amount}. Revisa el dashboard.`,
       );
     } else turn.notes.push(`No pude marcar ${what} como pagado.`);
   }
@@ -226,6 +232,7 @@ export class AgentService {
       notes: [],
       inDoubt: false,
       rowNames: new Map(),
+      replaced: new Map(),
       askedShort: new Map(),
       noAccountMarked: false,
       calls: [],
@@ -313,16 +320,22 @@ export class AgentService {
         if (!textBlock?.text && wrote) {
           return this.closeAfterWrite(userId, userMessage, turn, false);
         }
+        // What did not register and what was marked are said by the code,
+        // whatever the model makes of them.
+        const done = [...failureLines(turn), ...turn.notes];
         const notices = await this.notices(userId, turn);
-        const reply = [
-          textBlock?.text || 'Lo siento, no pude procesar tu mensaje.',
-          ...notices,
-        ].join('\n\n');
+        const said =
+          textBlock?.text ||
+          (done.length > 0 ? '' : 'Lo siento, no pude procesar tu mensaje.');
+        const reply = [...done, ...(said ? [said] : []), ...notices].join(
+          '\n\n',
+        );
         await this.conversation.addMessages(String(userId), [
           { role: 'user', content: userMessage },
           {
             role: 'assistant',
-            content: notices.length > 0 ? reply : response.content,
+            content:
+              done.length + notices.length > 0 ? reply : response.content,
           },
         ]);
         // Never after a write: a button would invite saving it again.
@@ -342,7 +355,7 @@ export class AgentService {
                 'Not run: an earlier call of this tool may already have been ' +
                 'saved. Tell the user to check the dashboard first.',
             }
-          : await this.executeTool(userId, block, listCards, turn.rowNames);
+          : await this.executeTool(userId, block, listCards, turn);
         const { outcome, error } = result as {
           outcome?: string;
           error?: string;
@@ -555,7 +568,7 @@ export class AgentService {
     userId: number,
     block: Anthropic.ToolUseBlock,
     listCards: ReturnType<typeof cardReader>,
-    rowNames: Turn['rowNames'],
+    turn: Turn,
   ): Promise<unknown> {
     const args = block.input as ToolArgs;
     this.logger.debug(`Executing tool: ${block.name}`, args);
@@ -572,7 +585,13 @@ export class AgentService {
           );
 
         case 'mark_expense_paid':
-          return await markExpensePaid(this.financeApi, userId, args, rowNames);
+          return await markExpensePaid(
+            this.financeApi,
+            this.marks,
+            userId,
+            args,
+            turn,
+          );
 
         case 'budget_status':
           return await budgetStatus(this.financeApi, userId, args, listCards);

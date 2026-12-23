@@ -55,6 +55,7 @@ function fakeApi(rows: any[] = []) {
     })),
     getMonthById: jest.fn(async () => ({
       id: 12,
+      month: '2026-12-01',
       monthExpenses: monthExpenses.map((row) => ({ ...row })),
     })),
     addExpenseToMonth: jest.fn(
@@ -403,7 +404,14 @@ describe('executeTool', () => {
   });
 
   const owed = () =>
-    fakeApi([{ id: 34, amount: 4_300_000, expense: { name: 'VISA BdO' } }]);
+    fakeApi([
+      {
+        id: 34,
+        expenseId: 8,
+        amount: 4_300_000,
+        expense: { name: 'VISA BdO' },
+      },
+    ]);
   const paying = { monthId: 12, monthExpenseId: 34 };
 
   it('marks a month expense row as paid, and names it', async () => {
@@ -458,16 +466,17 @@ describe('executeTool', () => {
 
   // The API answers an empty body for a month that is not the user's.
   it.each([
-    ['a row of another month', undefined],
-    ['a month that is not there', ''],
-  ])('marks nothing for %s', async (_name, month) => {
+    ['a row of another month', 99, undefined],
+    // The row is one the month would have, were it there.
+    ['a month that is not there', 34, ''],
+  ])('marks nothing for %s', async (_name, monthExpenseId, month) => {
     const api = owed();
     if (month !== undefined) {
       api.getMonthById.mockResolvedValue(month as never);
     }
     const result = await call(api, 'mark_expense_paid', {
       monthId: 12,
-      monthExpenseId: 99,
+      monthExpenseId,
     });
 
     expect(result.outcome).toBe('not_registered');

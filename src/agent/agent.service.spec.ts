@@ -60,6 +60,7 @@ function setup(
     })),
     getMonthById: jest.fn(async () => ({
       id: 12,
+      month: '2026-12-01',
       monthExpenses: rows.map((row) => ({ ...row })),
     })),
     createExpense: jest.fn(async (_user: number, body: any) => {
@@ -102,14 +103,27 @@ function setup(
       return next;
     }),
   };
-  const marks = { get: jest.fn(async () => null), set: jest.fn() };
+  // Kept, so that what one message marks the next one reads.
+  const kept = new Map<string, any>();
+  const key = (month: string, id: number) => `${month}:${id}`;
+  const marks = {
+    get: jest.fn(
+      async (_u: number, month: string, id: number) =>
+        kept.get(key(month, id)) ?? null,
+    ),
+    set: jest.fn(
+      async (_u: number, month: string, id: number, mark: unknown) => {
+        kept.set(key(month, id), mark);
+      },
+    ),
+  };
   const agent = new AgentService(
     llm as any,
     conversation as any,
     api as any,
     marks as any,
   );
-  return { agent, api, rows, conversation, stored };
+  return { agent, api, rows, lines, marks, conversation, stored };
 }
 
 const LINE = 'Listo: $80.000 de la cuenta, hoy, en la línea «Mercado cuenta».';
@@ -584,6 +598,110 @@ describe('a card list with no row marked as an account', () => {
 });
 
 describe('marking a row as paid', () => {
+  const SAID = 'Listo, quedó al día.';
+  const NAMED = 'Marqué «VISA BdO» como pagado';
+  const timeout = () =>
+    Object.assign(new Error('timeout'), {
+      code: 'ECONNABORTED',
+      config: { method: 'patch' },
+    });
+  const world = (input: Record<string, unknown>, row = {}) => {
+    const made = setup([
+      call('mark_expense_paid', {
+        monthId: 12,
+        monthExpenseId: 9,
+        ...input,
+      }),
+      say(SAID),
+    ]);
+    made.rows.push({
+      id: 9,
+      expenseId: 1,
+      amount: 4300000,
+      paid: false,
+      expense: { name: 'VISA BdO' },
+      ...row,
+    });
+    return made;
+  };
+  const replyTo = (made: ReturnType<typeof world>) =>
+    made.agent.handleMessage(7, 'x');
+
+  it('names the row ahead of what the model says, and keeps both', async () => {
+    const made = world({});
+
+    const reply = await replyTo(made);
+
+    expect(reply).toBe(`${NAMED}.\n\n${SAID}`);
+    expect(made.stored[1]).toEqual({ role: 'assistant', content: reply });
+  });
+
+  it('names the amount it recorded, and the one it replaced', async () => {
+    await expect(replyTo(world({ amount: 4800000 }))).resolves.toBe(
+      `${NAMED} por $4.800.000 (antes $4.300.000).\n\n${SAID}`,
+    );
+  });
+
+  it('gives no earlier amount when it is the same', async () => {
+    await expect(replyTo(world({ amount: 4300000 }))).resolves.toBe(
+      `${NAMED} por $4.300.000.\n\n${SAID}`,
+    );
+  });
+
+  // The bot's cash lines are born paid and add up purchases.
+  it('shows the total it replaced in a row already paid', async () => {
+    const made = world({ amount: 80000 }, { amount: 500000, paid: true });
+
+    await expect(replyTo(made)).resolves.toContain(
+      'por $80.000 (antes $500.000).',
+    );
+  });
+
+  it('shows it also when the write may not have landed', async () => {
+    const made = world({ amount: 80000 }, { amount: 500000, paid: true });
+    made.api.updateMonthExpense.mockRejectedValue(timeout());
+
+    await expect(replyTo(made)).resolves.toBe(
+      'No sé si «VISA BdO» quedó como pagado por $80.000 (antes $500.000). ' +
+        `Revisa el dashboard.\n\n${SAID}`,
+    );
+  });
+
+  it('says it was not marked, whatever the model says', async () => {
+    const made = world({});
+    made.api.updateMonthExpense.mockRejectedValue(
+      Object.assign(new Error('bad'), { response: { status: 400 } }),
+    );
+
+    await expect(replyTo(made)).resolves.toBe(
+      `No pude marcar «VISA BdO» como pagado.\n\n${SAID}`,
+    );
+  });
+
+  it.each([
+    [
+      'not saved',
+      '99',
+      'El intento de registrar $80.000 en «Mercado cuenta» no se guardó.',
+    ],
+    ['in doubt', 'cuenta', 'puede haber quedado guardado'],
+  ])(
+    'says a registration was %s, whatever the model says',
+    async (_name, paidWith, line) => {
+      const { agent, api, stored } = setup([purchase({ paidWith }), say(SAID)]);
+      api.updateMonthExpense.mockRejectedValue(timeout());
+
+      const reply = await agent.handleMessage(7, 'x');
+
+      expect(reply).toContain(line);
+      expect(reply.endsWith(`\n\n${SAID}`)).toBe(true);
+      expect(stored[1]).toEqual({ role: 'assistant', content: reply });
+    },
+  );
+});
+
+describe('a purchase on a line after its row was marked paid', () => {
+  // A line of the bot with a row the API seeded and nothing wrote yet.
   const world = (input: Record<string, unknown>) => {
     const made = setup([
       call('mark_expense_paid', {
@@ -592,39 +710,72 @@ describe('marking a row as paid', () => {
         ...input,
       }),
       say(''),
+      purchase(),
+      say(''),
     ]);
-    made.rows.push({ id: 9, amount: 5, expense: { name: 'VISA BdO' } });
+    made.lines.push({
+      id: 1,
+      name: 'Mercado cuenta',
+      description: 'Registrado desde Telegram',
+    });
+    made.rows.push({ id: 9, expenseId: 1, amount: 500000, paid: false });
     return made;
   };
-
-  it('names the row without the model having listed it', async () => {
-    const { agent } = world({});
-
-    await expect(agent.handleMessage(7, 'x')).resolves.toBe(
-      'Marqué «VISA BdO» como pagado.',
-    );
-  });
-
-  it('names the amount it recorded', async () => {
-    const { agent } = world({ amount: 4800000 });
-
-    await expect(agent.handleMessage(7, 'x')).resolves.toBe(
-      'Marqué «VISA BdO» como pagado por $4.800.000.',
-    );
-  });
-
-  it('names the row when the outcome is unknown', async () => {
-    const { agent, api } = world({});
-    api.updateMonthExpense.mockRejectedValue(
-      Object.assign(new Error('timeout'), {
+  const failing = (made: ReturnType<typeof world>, landed: boolean) => {
+    const write = made.api.updateMonthExpense.getMockImplementation()!;
+    made.api.updateMonthExpense.mockImplementationOnce(async (...args) => {
+      if (landed) await write(...args);
+      throw Object.assign(new Error('timeout'), {
         code: 'ECONNABORTED',
         config: { method: 'patch' },
-      }),
-    );
+      });
+    });
+  };
+  const both = async (made: ReturnType<typeof world>) => {
+    await made.agent.handleMessage(7, 'pagué');
+    await made.agent.handleMessage(7, 'gasté 80 mil');
+    return made.rows[0].amount;
+  };
 
-    await expect(agent.handleMessage(7, 'x')).resolves.toContain(
-      'No sé si «VISA BdO» quedó como pagado.',
-    );
+  it('adds to the amount the owner stated', async () => {
+    await expect(both(world({ amount: 400000 }))).resolves.toBe(480000);
+  });
+
+  it('adds to a row he marked without giving an amount', async () => {
+    await expect(both(world({}))).resolves.toBe(580000);
+  });
+
+  it('adds to it when the mark landed but was not confirmed', async () => {
+    const made = world({ amount: 400000 });
+    failing(made, true);
+
+    await expect(both(made)).resolves.toBe(480000);
+  });
+
+  it('replaces the seed when the mark never landed', async () => {
+    const made = world({ amount: 400000 });
+    failing(made, false);
+
+    await expect(both(made)).resolves.toBe(80000);
+  });
+
+  // Its first write landed and only the last mark was lost: that is spending.
+  it('never takes written spending back for a seed', async () => {
+    const made = world({ amount: 400000 });
+    await made.marks.set(7, '2026-12-01', 1, 0);
+    failing(made, false);
+
+    await expect(both(made)).resolves.toBe(580000);
+  });
+
+  it('marks nothing when the mark cannot be read', async () => {
+    const made = world({ amount: 400000 });
+    made.marks.get.mockRejectedValueOnce(new Error('redis down'));
+
+    const reply = await made.agent.handleMessage(7, 'pagué');
+
+    expect(reply).toContain('No pude marcar');
+    expect(made.api.updateMonthExpense).not.toHaveBeenCalled();
   });
 });
 

@@ -1,6 +1,7 @@
 // What each tool does against the API. Errors are thrown; describeFailure
 // says what the owner can be told about them.
 
+import { Logger } from '@nestjs/common';
 import {
   cardConsumptionOf,
   cashPositionOf,
@@ -22,6 +23,8 @@ import {
   registerExpense,
 } from './expense-writer';
 
+const logger = new Logger('ToolHandlers');
+
 export type ToolArgs = Record<string, unknown>;
 
 export const WRITE_TOOLS = ['register_expense', 'mark_expense_paid'];
@@ -39,11 +42,13 @@ export interface Card {
 // What a month row carries beyond the figures' needs.
 interface MonthRow {
   id: number;
+  expenseId: number;
   expense?: { name: string };
 }
 
 type MonthRead = Omit<MonthDTO, 'monthExpenses'> & {
   id: number;
+  month: string; // YYYY-MM-DD
   monthExpenses: Array<MonthDTO['monthExpenses'][number] & MonthRow>;
 };
 
@@ -291,37 +296,71 @@ export async function registerExpenseTool(
   }
 }
 
-// `rowNames` gets the row's name before the write, so that the reply can name
-// it whatever becomes of the write.
+// What the reply needs to know of a row, whatever becomes of the write.
+export interface SeenRows {
+  rowNames: Map<number, string>;
+  // The amount a row had before being given another one.
+  replaced: Map<number, number>;
+}
+
 export async function markExpensePaid(
   api: FinanceApiService,
+  marks: MonthMarks,
   userId: number,
   args: ToolArgs,
-  rowNames: Map<number, string>,
+  seen: SeenRows,
 ) {
   const monthId = integerArg(args, 'monthId');
   const monthExpenseId = integerArg(args, 'monthExpenseId');
   // What was really paid replaces the estimate in the row.
   const amount = args.amount == null ? undefined : integerArg(args, 'amount');
 
-  // The ids come from the model: a row it picked wrongly must at least be
-  // named, and one that is not of this month is not written.
-  const month = (await api.getMonthById(userId, monthId)) as MonthRead | null;
-  const row = month?.monthExpenses?.find(({ id }) => id === monthExpenseId);
-  if (!row) {
-    throw new Error(
-      `Row ${monthExpenseId} is not in month ${monthId}. Look it up with ` +
-        'list_month_expenses.',
-    );
-  }
-  const name = row.expense?.name;
-  if (name) rowNames.set(monthExpenseId, name);
+  // Queued with the registrations, which read and write the same marks.
+  return oneAtATime(userId, async () => {
+    // The ids come from the model: a row it picked wrongly must at least be
+    // named, and one that is not of this month is not written.
+    const month = (await api.getMonthById(userId, monthId)) as MonthRead | null;
+    const row = month?.monthExpenses?.find(({ id }) => id === monthExpenseId);
+    if (!month || !row) {
+      throw new Error(
+        `Row ${monthExpenseId} is not in month ${monthId}. Look it up with ` +
+          'list_month_expenses.',
+      );
+    }
+    const name = row.expense?.name;
+    if (name) seen.rowNames.set(monthExpenseId, name);
+    // A row of the bot holds a total of purchases: overwriting it must show.
+    const changes = amount !== undefined && amount !== row.amount;
+    if (changes) seen.replaced.set(monthExpenseId, row.amount);
+    else seen.replaced.delete(monthExpenseId);
 
-  await api.updateMonthExpense(userId, monthId, monthExpenseId, {
-    paid: true,
-    ...(amount !== undefined ? { amount } : {}),
+    // From here the row is not the API's projection any more, and a later
+    // purchase on its line must add to it. Until the new amount is confirmed, a
+    // row nothing has written keeps its seed as the mark, as in a registration:
+    // still holding it, the write never landed.
+    const monthDate = `${String(month.month).slice(0, 7)}-01`;
+    const mark = await marks.get(userId, monthDate, row.expenseId);
+    const unwritten = mark === null || mark === row.amount;
+    await marks.set(
+      userId,
+      monthDate,
+      row.expenseId,
+      unwritten && changes ? row.amount : 'done',
+    );
+
+    await api.updateMonthExpense(userId, monthId, monthExpenseId, {
+      paid: true,
+      ...(amount !== undefined ? { amount } : {}),
+    });
+
+    // Marked by now: a mark left pending still reads right.
+    try {
+      await marks.set(userId, monthDate, row.expenseId, 'done');
+    } catch (error) {
+      logger.warn(`Could not mark line ${row.expenseId}: ${error}`);
+    }
+    return { markedPaid: true, name };
   });
-  return { markedPaid: true, name };
 }
 
 export async function listMonthExpenses(
