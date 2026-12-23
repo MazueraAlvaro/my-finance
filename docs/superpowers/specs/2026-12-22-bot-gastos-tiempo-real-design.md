@@ -165,9 +165,17 @@ se paga de esa tarjeta**:
 
 ```
 Listo: Mercado $80.000 a la VISA BdO.
-Tu caja de este mes no cambia: esto se paga en el extracto de febrero.
+Tu caja de este mes no cambia: esto se paga en el extracto de enero o febrero,
+según el corte.
 Llevas $1.280.000 declarados en la VISA BdO, de los ~$4.300.000 que sueles pagar.
 ```
+
+**El ejemplo usa a propósito una tarjeta de corte a mitad de mes.** La VISA BdO
+cierra el 15, así que por §7.2a el bot **no** puede nombrar un mes exacto. Una
+versión anterior de este documento decía "el extracto de febrero" aquí, lo que
+contradecía §7.2a; si el compositor de respuestas copiara esa frase, el bot
+prometería una precisión que el presupuesto no puede sostener. Para una tarjeta
+de corte 31 la misma respuesta sí nombra el mes.
 
 La cifra histórica es el `baseline` que el propio presupuesto ya calcula para esa
 tarjeta (mediana de las últimas doce ocurrencias de la línea que la paga). El
