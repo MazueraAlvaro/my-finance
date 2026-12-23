@@ -156,6 +156,18 @@ describe('TelegramUpdate linking', () => {
     expect(reply).not.toHaveBeenCalled();
   });
 
+  // Nine characters, or a zero for an O: silence would look like a dead bot.
+  it.each(['ABCDEFGHJ', 'ABCDE-FGH0K'])(
+    'tells a linked chat that /vincular %s does not work',
+    async (code) => {
+      const { update, api, reply, command } = setup({ userId: 7 });
+      api.redeemLinkToken.mockRejectedValue(invalid());
+      await update.onLink(command(code));
+
+      expect(reply.mock.calls).toEqual([[BAD_CODE]]);
+    },
+  );
+
   it('redeems a bare code sent by an unlinked chat', async () => {
     const { update, api, agent, reply, text } = setup();
     await update.onMessage(text('abcde-fghjk'));

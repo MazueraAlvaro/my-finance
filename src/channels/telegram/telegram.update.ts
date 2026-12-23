@@ -80,12 +80,14 @@ export class TelegramUpdate {
   // and that one never calls the next.
   @Start()
   async onStart(@Ctx() ctx: Context): Promise<void> {
-    await this.onLinkCommand(ctx);
+    // t.me/bot?start=promo is how a stranger arrives: they get silence.
+    await this.onLinkCommand(ctx, { answerAnyCode: false });
   }
 
   @Command('vincular')
   async onLink(@Ctx() ctx: Context): Promise<void> {
-    await this.onLinkCommand(ctx);
+    // Whoever types it knows the command: a mistyped code is told so.
+    await this.onLinkCommand(ctx, { answerAnyCode: true });
   }
 
   @On('text')
@@ -154,7 +156,10 @@ export class TelegramUpdate {
   }
 
   // A code arrives from the deep link (/start) or typed (/vincular).
-  private async onLinkCommand(ctx: Context): Promise<void> {
+  private async onLinkCommand(
+    ctx: Context,
+    { answerAnyCode }: { answerAnyCode: boolean },
+  ): Promise<void> {
     const chatId = String(ctx.chat?.id ?? '');
     if (!chatId || !isPrivate(ctx)) return;
     const code = (ctx as Context & { payload?: string }).payload?.trim();
@@ -162,7 +167,7 @@ export class TelegramUpdate {
     // In turn, so that a message sent right after finds the chat linked.
     await this.inTurn(chatId, async () => {
       const reply = code
-        ? await this.link(chatId, code)
+        ? await this.link(chatId, code, answerAnyCode)
         : await this.welcome(chatId);
       if (reply) await this.send(ctx, reply);
     });
@@ -186,6 +191,7 @@ export class TelegramUpdate {
   private async link(
     chatId: string,
     code: string,
+    answerAnyCode = false,
   ): Promise<string | undefined> {
     try {
       const { account } = await this.financeApi.redeemLinkToken(
@@ -212,9 +218,11 @@ export class TelegramUpdate {
       else this.logger.error(failure);
 
       if (conflict) return conflict;
-      // Only something shaped like a code is told it failed. The API also
-      // takes spaces inside one.
-      if (!isLinkCodeShaped(code.replace(/\s/g, ''))) return undefined;
+      // Unless any code is answered, only something shaped like one is told it
+      // failed. The API also takes spaces inside one.
+      if (!answerAnyCode && !isLinkCodeShaped(code.replace(/\s/g, ''))) {
+        return undefined;
+      }
       return invalid ? BAD_CODE : LINK_FAILED;
     }
   }
