@@ -16,7 +16,7 @@ describe('TelegramUpdate', () => {
     );
     const ctx = {
       message: { text: 'gasté 80 mil' },
-      chat: { id: 5 },
+      chat: { id: 5, type: 'private' },
       reply: jest.fn(),
     };
     return { update, ctx };
@@ -107,11 +107,15 @@ function setup({ cards = CARDS as unknown[] } = {}) {
     message_id: ++sent,
   }));
   const text = (message: string) =>
-    ({ message: { text: message }, chat: { id: 5 }, reply }) as any;
+    ({
+      message: { text: message },
+      chat: { id: 5, type: 'private' },
+      reply,
+    }) as any;
   const tap = (messageId: number, data: string | undefined = 'cuenta') =>
     ({
       callbackQuery: { data, message: { message_id: messageId } },
-      chat: { id: 5 },
+      chat: { id: 5, type: 'private' },
       reply,
       answerCbQuery: jest.fn(async () => true),
       editMessageReplyMarkup: jest.fn(async () => true),
@@ -406,7 +410,10 @@ describe('TelegramUpdate turns', () => {
     const { update, agent, text } = setup();
     agent.handleMessage.mockImplementationOnce(() => new Promise(() => {}));
     void update.onMessage(text('cómo voy'));
-    await update.onMessage({ ...text('hola'), chat: { id: 6 } });
+    await update.onMessage({
+      ...text('hola'),
+      chat: { id: 6, type: 'private' },
+    });
 
     expect(agent.handleMessage).toHaveBeenCalledTimes(2);
   });

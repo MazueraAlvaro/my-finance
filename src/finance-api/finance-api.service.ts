@@ -40,6 +40,22 @@ export class FinanceApiService {
     return data;
   }
 
+  // No x-user-id: until this succeeds the chat belongs to nobody.
+  async redeemLinkToken(
+    channel: string,
+    chatId: string,
+    code: string,
+  ): Promise<{ userId: number; account: string }> {
+    const { data } = await firstValueFrom(
+      this.http.post<{ userId: number; account: string }>(
+        `${this.baseUrl}/transactions/channels/link-tokens/redeem`,
+        { channel, code, chatId },
+        { headers: this.headers() },
+      ),
+    );
+    return data;
+  }
+
   async getCreditCards(userId: number): Promise<unknown> {
     const { data } = await firstValueFrom(
       this.http.get<unknown>(`${this.baseUrl}/transactions/credit-cards`, {

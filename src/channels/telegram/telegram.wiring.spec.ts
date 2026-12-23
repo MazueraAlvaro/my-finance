@@ -13,6 +13,7 @@ import { FinanceApiService } from 'src/finance-api/finance-api.service';
 import { PaymentQuestions } from './payment-question.store';
 import { telegrafOptions } from './polling';
 import { TelegramModule } from './telegram.module';
+import { TelegramUpdate } from './telegram.update';
 
 const chat = { id: 5, type: 'private' };
 const from = { id: 5, is_bot: false, first_name: 'x' };
@@ -25,6 +26,10 @@ describe('Telegram wiring', () => {
     open: jest.fn(),
     claim: jest.fn(async () => true),
     close: jest.fn(),
+  };
+  const api = {
+    resolveUserByChannel: jest.fn(async () => ({ userId: 7 })),
+    redeemLinkToken: jest.fn(async () => ({ userId: 7, account: 'a@b.co' })),
   };
   const callApi = jest
     .spyOn(Telegram.prototype, 'callApi')
@@ -53,7 +58,7 @@ describe('Telegram wiring', () => {
       .overrideProvider(PaymentQuestions)
       .useValue(questions)
       .overrideProvider(FinanceApiService)
-      .useValue({ resolveUserByChannel: async () => ({ userId: 7 }) })
+      .useValue(api)
       .compile();
     await app.init();
     bot = app.get<Telegraf>(getBotToken(), { strict: false });
@@ -86,6 +91,49 @@ describe('Telegram wiring', () => {
       text: undefined,
     });
   });
+
+  // Declared after @On('text'), which never calls next, they would never run.
+  it('declares the link commands before the text handler', () => {
+    const methods = Object.getOwnPropertyNames(TelegramUpdate.prototype);
+
+    expect(methods.indexOf('onStart')).toBeGreaterThan(-1);
+    expect(methods.indexOf('onStart')).toBeLessThan(
+      methods.indexOf('onMessage'),
+    );
+    expect(methods.indexOf('onLink')).toBeGreaterThan(-1);
+    expect(methods.indexOf('onLink')).toBeLessThan(
+      methods.indexOf('onMessage'),
+    );
+  });
+
+  it.each(['/start', '/vincular'])(
+    'routes %s with a code to the redemption, not to the agent',
+    async (command) => {
+      agent.handleMessage.mockClear();
+      api.redeemLinkToken.mockClear();
+      const text = `${command} ABCDE-FGHJK`;
+      await bot.handleUpdate({
+        update_id: 4,
+        message: {
+          message_id: 3,
+          date: 1,
+          chat,
+          from,
+          text,
+          entities: [
+            { type: 'bot_command', offset: 0, length: command.length },
+          ],
+        },
+      } as any);
+
+      expect(api.redeemLinkToken).toHaveBeenCalledWith(
+        'TELEGRAM',
+        '5',
+        'ABCDE-FGHJK',
+      );
+      expect(agent.handleMessage).not.toHaveBeenCalled();
+    },
+  );
 
   // Telegraf's own handler rethrows, and that ends the polling loop.
   it('logs a failed update and keeps polling', async () => {

@@ -1,10 +1,12 @@
 import { Logger } from '@nestjs/common';
-import { Ctx, Hears, On, Sender, Start, Update } from 'nestjs-telegraf';
+import type { AxiosError } from 'axios';
+import { Command, Ctx, On, Start, Update } from 'nestjs-telegraf';
 import { AgentService } from 'src/agent/agent.service';
 import type { Card } from 'src/agent/tool-handlers';
 import { FinanceApiService } from 'src/finance-api/finance-api.service';
 import { MessageChannel } from 'src/events/sms-received.event';
 import { Context } from 'telegraf';
+import { isLinkCodeShaped } from './link-code';
 import { paymentKeyboard } from './payment-keyboard';
 import { PaymentQuestions } from './payment-question.store';
 
@@ -12,6 +14,30 @@ const STALE =
   'Estos botones ya no están activos. Revisa el dashboard antes de repetir el gasto.';
 const UNCHECKED =
   'No pude comprobar estos botones. Escríbeme de dónde salió la plata.';
+
+const WELCOME = 'Bienvenido al Mis Finanzas Bot! ¿En qué puedo ayudarte hoy?';
+const START_FAILED =
+  'Lo siento, no puedo ayudarte en este momento. Intenta más tarde.';
+const BAD_CODE = 'Ese código no sirve, genera otro en la app.';
+const LINK_UNREACHABLE =
+  'No pude comunicarme con el servidor, así que no pude comprobar tu código. El problema no es el código: intenta de nuevo en unos minutos y, si ya venció, genera otro.';
+const LINK_FAILED =
+  'No pude vincular este chat por una falla del servicio. El problema no es el código: intenta más tarde.';
+
+// Refusals that another code would not fix.
+const LINK_CONFLICTS: Record<string, string> = {
+  CHAT_LINKED_ELSEWHERE:
+    'Este chat ya está conectado a otra cuenta. Para usarlo con la tuya, desde esa otra cuenta tienen que desconectarlo en Ajustes.',
+  ACCOUNT_ALREADY_LINKED:
+    'Tu cuenta ya tiene otro chat de Telegram conectado. Desconéctalo primero en Ajustes y vuelve a intentarlo.',
+};
+
+// Naming the account is how someone who tapped another person's link finds out.
+const linked = (account: string) =>
+  `Listo, este chat quedó conectado a la cuenta de ${account}. Si esa no es tu cuenta, no registres gastos aquí y pide que desconecten este chat.`;
+
+// A group is shared: linking one would hand an account to everybody in it.
+const isPrivate = (ctx: Context) => ctx.chat?.type === 'private';
 
 // Telegraf waits 500 s for Telegram and has no option for it. These calls
 // happen inside a chat's turn.
@@ -50,18 +76,18 @@ export class TelegramUpdate {
     private readonly questions: PaymentQuestions,
   ) {}
 
+  // These two stay above @On('text'): handlers run in the order declared here,
+  // and that one never calls the next.
   @Start()
-  onStart(@Sender('id') senderId: string): string {
-    this.logger.log(`User ${senderId} started the bot.`);
-    return 'Bienvenido al Mis Finanzas Bot! ¿En qué puedo ayudarte hoy?';
+  async onStart(@Ctx() ctx: Context): Promise<void> {
+    // t.me/bot?start=promo is how a stranger arrives: they get silence.
+    await this.onLinkCommand(ctx, { answerAnyCode: false });
   }
 
-  @Hears(['Hola'])
-  async onGreeting(
-    @Sender('id') userId: string,
-    @Ctx() ctx: Context,
-  ): Promise<void> {
-    await ctx.reply('¡Hola! tu chat ID es ' + ctx.chat?.id);
+  @Command('vincular')
+  async onLink(@Ctx() ctx: Context): Promise<void> {
+    // Whoever types it knows the command: a mistyped code is told so.
+    await this.onLinkCommand(ctx, { answerAnyCode: true });
   }
 
   @On('text')
@@ -69,7 +95,7 @@ export class TelegramUpdate {
     const text = (ctx.message as any)?.text as string;
     const chatId = String(ctx.chat?.id ?? '');
 
-    if (!text || !chatId) return;
+    if (!text || !chatId || !isPrivate(ctx)) return;
 
     const turn = (this.typed.get(chatId) ?? 0) + 1;
     this.typed.set(chatId, turn);
@@ -98,7 +124,9 @@ export class TelegramUpdate {
 
     // At once, and not in turn: Telegram gives a query little time.
     const answered = this.answerTap(ctx);
-    if (!text || !chatId || messageId === undefined) return answered;
+    if (!text || !chatId || messageId === undefined || !isPrivate(ctx)) {
+      return answered;
+    }
 
     await this.inTurn(chatId, async () => {
       await answered;
@@ -127,6 +155,78 @@ export class TelegramUpdate {
     });
   }
 
+  // A code arrives from the deep link (/start) or typed (/vincular).
+  private async onLinkCommand(
+    ctx: Context,
+    { answerAnyCode }: { answerAnyCode: boolean },
+  ): Promise<void> {
+    const chatId = String(ctx.chat?.id ?? '');
+    if (!chatId || !isPrivate(ctx)) return;
+    const code = (ctx as Context & { payload?: string }).payload?.trim();
+
+    // In turn, so that a message sent right after finds the chat linked.
+    await this.inTurn(chatId, async () => {
+      const reply = code
+        ? await this.link(chatId, code, answerAnyCode)
+        : await this.welcome(chatId);
+      if (reply) await this.send(ctx, reply);
+    });
+  }
+
+  // Nothing for a chat that is not linked: a stranger learns nothing.
+  private async welcome(chatId: string): Promise<string | undefined> {
+    try {
+      const { userId } = await this.financeApi.resolveUserByChannel(
+        MessageChannel.TELEGRAM,
+        chatId,
+      );
+      return userId ? WELCOME : undefined;
+    } catch (error) {
+      this.logger.error('Error handling /start', (error as Error).message);
+      return START_FAILED;
+    }
+  }
+
+  // The chat is the one Telegram reports, never one written in the message.
+  private async link(
+    chatId: string,
+    code: string,
+    answerAnyCode = false,
+  ): Promise<string | undefined> {
+    try {
+      const { account } = await this.financeApi.redeemLinkToken(
+        MessageChannel.TELEGRAM,
+        chatId,
+        code,
+      );
+      return linked(account);
+    } catch (error) {
+      const { message, response } = error as AxiosError<{ reason?: string }>;
+      const status = response?.status;
+      const reason = response?.data?.reason;
+      // Never the code itself in a log: it may still be good.
+      const failure = `Failed to redeem a link code: ${message}`;
+
+      if (!status || status >= 500) {
+        this.logger.warn(failure);
+        return LINK_UNREACHABLE;
+      }
+      const conflict = LINK_CONFLICTS[reason ?? ''];
+      const invalid = reason === 'INVALID_LINK_CODE';
+      // Anything else is ours to fix, such as a wrong key or address.
+      if (conflict || invalid) this.logger.warn(failure);
+      else this.logger.error(failure);
+
+      if (conflict) return conflict;
+      // Unless any code is answered, only something shaped like one is told it
+      // failed. The API also takes spaces inside one.
+      if (!answerAnyCode && !isLinkCodeShaped(code.replace(/\s/g, ''))) {
+        return undefined;
+      }
+      return invalid ? BAD_CODE : LINK_FAILED;
+    }
+  }
+
   // One turn at a time in each chat. Telegraf handles the updates of a batch
   // at once, and two turns over the same history could both save a purchase.
   // A turn that outlives the handler timeout still holds its place.
@@ -145,7 +245,7 @@ export class TelegramUpdate {
     try {
       await bounded(ctx.reply(message));
     } catch (error) {
-      this.logger.error('Failed to send a refusal', (error as Error).message);
+      this.logger.error('Failed to send a message', (error as Error).message);
     }
   }
 
@@ -176,6 +276,7 @@ export class TelegramUpdate {
     // about what was saved, and telling the owner otherwise would have him send
     // the expense again.
     const { reply, offer } = await this.answer(chatId, text, before, failed);
+    if (reply === undefined) return;
     const keyboard = offer && paymentKeyboard(offer);
     try {
       if (keyboard && !overtaken?.()) {
@@ -220,7 +321,7 @@ export class TelegramUpdate {
     text: string,
     before: (() => Promise<void>) | undefined,
     failed: string,
-  ): Promise<{ reply: string; offer?: Card[] }> {
+  ): Promise<{ reply?: string; offer?: Card[] }> {
     try {
       await before?.();
       const { userId } = await this.financeApi.resolveUserByChannel(
@@ -228,11 +329,12 @@ export class TelegramUpdate {
         chatId,
       );
 
+      // A chat nobody linked gets silence, unless it sent what looks like a
+      // code: without that, a bad code would look like a dead bot.
       if (!userId) {
-        return {
-          reply:
-            'No se encontró un usuario asociado a este chat. Por favor contacta al administrador.',
-        };
+        return isLinkCodeShaped(text)
+          ? { reply: await this.link(chatId, text.trim()) }
+          : {};
       }
 
       let offer: Card[] | undefined;
