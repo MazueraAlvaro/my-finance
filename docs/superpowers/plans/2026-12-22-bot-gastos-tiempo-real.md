@@ -266,10 +266,10 @@ El corazón del plan. Aquí vive toda la aritmética del diseño, sin Telegram, 
 
 **Interfaces:**
 - Produces:
-  - `statementMonthOf(purchaseDate: Date, closingDay: number): StatementMonth` donde `StatementMonth = { kind: 'exact'; year: number; month: number } | { kind: 'range'; first: { year: number; month: number }; second: { year: number; month: number } }`
+  - `statementMonthOf(chargeMonth: Date, closingDay: number): StatementMonth` donde `StatementMonth = { kind: 'exact'; year: number; month: number } | { kind: 'range'; first: { year: number; month: number }; second: { year: number; month: number } }`
   - `cardConsumptionOf(budgetMonth: BudgetMonthDTO, creditCardId: number): { declared: number; baseline: number } | null`
-  - `cashPositionOf(month: MonthDTO): { received: number; paidCash: number; unpaidCash: number; shortfall: number }`
-  - `shouldAlert(before: number, after: number, alertedToday: boolean): boolean`
+  - `cashPositionOf(month: MonthDTO): CashPosition`, con `CashPosition = { received: number; paidCash: number; unpaidCash: number; cashLeft: number }` — **`cashLeft` es POSITIVO cuando sobra plata**; el aviso mira `cashLeft < 0`
+  - `shouldAlert(before: CashPosition, after: CashPosition, alertedToday: boolean): boolean` — toma los objetos, no números sueltos, **para que pasarle `freeAmount` no compile**: ese es justo el defecto que §7.4 existe para matar
   - Los tipos `BudgetMonthDTO`, `CardPaymentDTO`, `BudgetLine`, `BudgetExpenseLine`, `MonthDTO` en `budget-figures.types.ts`, copiados de `cuentas-claras-api:src/budget/dto/budget.dto.ts` (que en `main` **ya** trae `creditCard`, `paymentForCreditCardId`, `baseline` y `declared[]`).
 
 - [ ] **Step 1: Write the failing tests**
@@ -334,7 +334,7 @@ Expected: FAIL — `Cannot find module './budget-figures'`.
 
 `cashPositionOf`: recorre `monthIncomes` sumando solo `received`, y `monthExpenses` separando por `paid` y descartando toda fila con `creditCard === true`.
 
-`shouldAlert`: `after < 0 && (before >= 0 || !alertedToday)`.
+`shouldAlert`: `after.cashLeft < 0 && (before.cashLeft >= 0 || !alertedToday)`.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
