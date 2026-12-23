@@ -556,7 +556,7 @@ git commit -m "feat(telegram): answer the card question with one tap"
 **Interfaces:**
 - Consumes: todo lo de la Tarea 4.
 - Produces:
-  - `buildReply(result: RegisterExpenseResult, figures: ReplyFigures): string`, donde `ReplyFigures = { freeAmount: number; statement: StatementMonth | null; consumption: { declared: number; baseline: number } | null; alert: boolean }`.
+  - `buildReply(result: RegisterExpenseResult, figures: ReplyFigures): string`, donde `ReplyFigures = { freeAmount: number; statement: StatementMonth | null; consumption: Array<{ declared: number; baseline: number }>; alert: boolean }` — **`consumption` es una LISTA**: un rango de extracto trae dos entradas, una por mes candidato, y `baseline` puede ser 0 legítimamente.
   - En `ConversationService`: `wasAlertedToday(userId: number): Promise<boolean>` y `markAlertedToday(userId: number): Promise<void>`, sobre la clave `alert:<userId>:<YYYY-MM-DD>` con TTL de 48 horas. Es lo que alimenta el tercer parámetro de `shouldAlert`; sin esa marca el aviso no puede respetar el tope de una vez al día.
 
 - [ ] **Step 1: Write the failing tests**
