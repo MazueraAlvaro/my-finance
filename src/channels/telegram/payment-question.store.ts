@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { redisOptions } from 'src/redis/redis-options';
 
 // As long as the conversation history (ConversationService): a tap after that
 // would reach the agent without the purchase it is about.
@@ -23,11 +24,7 @@ export class PaymentQuestions implements OnModuleDestroy {
   private readonly redis: Redis;
 
   constructor(config: ConfigService) {
-    this.redis = new Redis({
-      host: config.get('REDIS_HOST') || 'localhost',
-      port: parseInt(config.get('REDIS_PORT') || '6379'),
-      password: config.get('REDIS_PASSWORD') || undefined,
-    });
+    this.redis = new Redis(redisOptions(config));
   }
 
   private key(chatId: string): string {

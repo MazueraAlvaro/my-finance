@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { redisOptions } from 'src/redis/redis-options';
 import type { MonthMark, MonthMarks } from './expense-writer';
 
 // Longer than a month is written to: the month itself plus late entries.
@@ -19,11 +20,7 @@ export class MonthMarksService implements MonthMarks, OnModuleDestroy {
   private readonly redis: Redis;
 
   constructor(config: ConfigService) {
-    this.redis = new Redis({
-      host: config.get('REDIS_HOST') || 'localhost',
-      port: parseInt(config.get('REDIS_PORT') || '6379'),
-      password: config.get('REDIS_PASSWORD') || undefined,
-    });
+    this.redis = new Redis(redisOptions(config));
   }
 
   // `month` is the month's first day, 'YYYY-MM-01'.

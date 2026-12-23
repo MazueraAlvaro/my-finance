@@ -13,6 +13,26 @@ const STALE =
 const UNCHECKED =
   'No pude comprobar estos botones. Escríbeme de dónde salió la plata.';
 
+// Telegraf waits 500 s for Telegram and has no option for it. These calls
+// happen inside a chat's turn.
+const TELEGRAM_TIMEOUT_MS = 10_000;
+
+// Gives up waiting; the request itself may still go through.
+async function bounded<T>(call: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('Telegram did not answer')),
+      TELEGRAM_TIMEOUT_MS,
+    );
+  });
+  try {
+    return await Promise.race([call, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 @Update()
 export class TelegramUpdate {
   private readonly logger = new Logger(TelegramUpdate.name);
@@ -93,7 +113,7 @@ export class TelegramUpdate {
       if (!claimed) return this.send(ctx, STALE);
 
       try {
-        await ctx.editMessageReplyMarkup(undefined);
+        await bounded(ctx.editMessageReplyMarkup(undefined));
       } catch (error) {
         // They are spent either way.
         this.logger.warn(`Failed to remove buttons: ${error}`);
@@ -123,7 +143,7 @@ export class TelegramUpdate {
 
   private async send(ctx: Context, message: string): Promise<void> {
     try {
-      await ctx.reply(message);
+      await bounded(ctx.reply(message));
     } catch (error) {
       this.logger.error('Failed to send a refusal', (error as Error).message);
     }
@@ -132,7 +152,7 @@ export class TelegramUpdate {
   // Stops the button's spinner.
   private async answerTap(ctx: Context): Promise<void> {
     try {
-      await ctx.answerCbQuery();
+      await bounded(ctx.answerCbQuery());
     } catch (error) {
       this.logger.warn(`Failed to answer a tap: ${error}`);
     }
@@ -159,10 +179,12 @@ export class TelegramUpdate {
     const keyboard = offer && paymentKeyboard(offer);
     try {
       if (keyboard && !overtaken?.()) {
-        const sent = await ctx.reply(reply, { reply_markup: keyboard });
+        const sent = await bounded(
+          ctx.reply(reply, { reply_markup: keyboard }),
+        );
         await this.openQuestion(chatId, sent.message_id);
       } else {
-        await ctx.reply(reply);
+        await bounded(ctx.reply(reply));
       }
     } catch (error) {
       this.logger.error('Failed to send reply', (error as Error).message);
@@ -183,8 +205,10 @@ export class TelegramUpdate {
   // Telegram reject the reply, such as its length, does not reject this too.
   private async sendNotice(ctx: Context): Promise<void> {
     try {
-      await ctx.reply(
-        'No pude enviarte la respuesta. Revisa el dashboard antes de repetir tu mensaje.',
+      await bounded(
+        ctx.reply(
+          'No pude enviarte la respuesta. Revisa el dashboard antes de repetir tu mensaje.',
+        ),
       );
     } catch (error) {
       this.logger.error('Failed to send notice', (error as Error).message);

@@ -411,3 +411,27 @@ describe('TelegramUpdate turns', () => {
     expect(agent.handleMessage).toHaveBeenCalledTimes(2);
   });
 });
+
+// Telegraf waits 500 s for Telegram, with no option to change it.
+describe('TelegramUpdate with a Telegram that does not answer', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const hang = () => new Promise<never>(() => {});
+
+  it.each(['reply', 'answerCbQuery', 'editMessageReplyMarkup'])(
+    'does not let a hung %s hold the chat',
+    async (call) => {
+      const { update, agent, text, tap, askQuestion } = setup();
+      const ctx = tap(await askQuestion());
+      ctx[call] = jest.fn(hang);
+
+      void update.onCallback(ctx);
+      void update.onMessage(text('cómo voy'));
+      // The reply that hangs, and then the notice about it.
+      await jest.advanceTimersByTimeAsync(20_000);
+
+      expect(agent.handleMessage.mock.calls.at(-1)?.[1]).toBe('cómo voy');
+    },
+  );
+});

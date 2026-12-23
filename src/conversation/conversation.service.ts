@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { redisOptions } from 'src/redis/redis-options';
 import Anthropic from '@anthropic-ai/sdk';
 
 const MAX_TURNS = 20;
@@ -12,11 +13,7 @@ export class ConversationService implements OnModuleDestroy {
   private readonly logger = new Logger(ConversationService.name);
 
   constructor(private readonly config: ConfigService) {
-    this.redis = new Redis({
-      host: this.config.get('REDIS_HOST') || 'localhost',
-      port: parseInt(this.config.get('REDIS_PORT') || '6379'),
-      password: this.config.get('REDIS_PASSWORD') || undefined,
-    });
+    this.redis = new Redis(redisOptions(this.config));
   }
 
   private key(userId: string): string {
