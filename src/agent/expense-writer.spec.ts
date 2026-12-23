@@ -17,6 +17,8 @@ interface Line {
   id: number;
   name: string;
   amount: number;
+  description: string;
+  creditCardId: number | null;
 }
 
 const MONTH_ID = 12;
@@ -34,6 +36,8 @@ function fakeApi({
 } = {}) {
   const lines = expenses.map((line) => ({ ...line }));
   const monthExpenses = rows.map((row) => ({ ...row }));
+  let nextLineId = 77;
+  let nextRowId = 500;
 
   const api = {
     generateMonth: jest.fn(async () => {
@@ -46,7 +50,13 @@ function fakeApi({
     })),
     getExpenses: jest.fn(async () => lines.map((line) => ({ ...line }))),
     createExpense: jest.fn(async (_userId: number, body: any) => {
-      const line = { id: 77, name: body.name, amount: body.amount };
+      const line = {
+        id: nextLineId++,
+        name: body.name,
+        amount: body.amount,
+        description: body.description,
+        creditCardId: body.creditCardId ?? null,
+      };
       lines.push(line);
       return { ...line };
     }),
@@ -55,7 +65,7 @@ function fakeApi({
         if (monthExpenses.some((row) => row.expenseId === expenseId)) {
           throw httpError(403);
         }
-        monthExpenses.push({ id: 500, expenseId, amount: seed });
+        monthExpenses.push({ id: nextRowId++, expenseId, amount: seed });
         return {};
       },
     ),
@@ -107,7 +117,27 @@ const register = (
     ...overrides,
   });
 
-const existingLine = { id: 30, name: 'Mercado VISA BdO', amount: 120000 };
+// A line the bot created, and one the owner declared in the dashboard.
+const botLine = (
+  id: number,
+  name: string,
+  amount: number,
+  creditCardId: number | null = 2,
+): Line => ({
+  id,
+  name,
+  amount,
+  creditCardId,
+  description: 'Registrado desde Telegram',
+});
+const declaredLine = (
+  id: number,
+  name: string,
+  amount: number,
+  creditCardId: number | null = null,
+): Line => ({ id, name, amount, creditCardId, description: 'Contrato' });
+
+const existingLine = botLine(30, 'Mercado VISA BdO', 120000);
 const existingRow = { id: 400, expenseId: 30, amount: 120000 };
 
 describe('registerExpense', () => {
@@ -177,7 +207,7 @@ describe('registerExpense', () => {
 
   it('creates a projectable monthly line when none matches', async () => {
     const api = fakeApi({
-      expenses: [{ id: 30, name: 'Mercado cuenta', amount: 1 }],
+      expenses: [botLine(30, 'Mercado cuenta', 1, null)],
     });
 
     const result = await register(api);
@@ -186,7 +216,7 @@ describe('registerExpense', () => {
       name: 'Mercado VISA BdO',
       description: 'Registrado desde Telegram',
       amount: 80000,
-      isRecurring: false,
+      isRecurring: true,
       dueDay: 22,
       startAt: '2026-12-01',
       expenseType: 4,
@@ -329,8 +359,8 @@ describe('registerExpense', () => {
   it('marks each line on its own', async () => {
     const api = fakeApi({
       expenses: [
-        { id: 30, name: 'Mercado VISA BdO', amount: 600000 },
-        { id: 31, name: 'Restaurantes VISA BdO', amount: 300000 },
+        botLine(30, 'Mercado VISA BdO', 600000),
+        botLine(31, 'Restaurantes VISA BdO', 300000),
       ],
       rows: [
         { id: 400, expenseId: 30, amount: 600000 },
@@ -383,6 +413,129 @@ describe('registerExpense', () => {
 
     await expect(register(api, {}, marks)).resolves.toMatchObject({
       newMonthTotal: 80000,
+    });
+  });
+
+  describe('lines the bot did not create', () => {
+    const rent = () =>
+      fakeApi({
+        expenses: [declaredLine(40, 'Arriendo', 2500000)],
+        rows: [{ id: 600, expenseId: 40, amount: 2500000 }],
+      });
+
+    it('refuses the registration and writes nothing', async () => {
+      const api = rent();
+
+      await expect(
+        register(api, { name: 'arriendo', creditCardId: null }),
+      ).rejects.toThrow(/Arriendo.*not created by the bot/);
+
+      expect(api.generateMonth).not.toHaveBeenCalled();
+      expect(api.createExpense).not.toHaveBeenCalled();
+      expect(api.addExpenseToMonth).not.toHaveBeenCalled();
+      expect(api.updateMonthExpense).not.toHaveBeenCalled();
+      expect(api.updateExpense).not.toHaveBeenCalled();
+    });
+
+    it('prefers its own line when a declared one shares name and medium', async () => {
+      const api = fakeApi({
+        expenses: [
+          declaredLine(40, 'Mercado VISA BdO', 900000, 2),
+          existingLine,
+        ],
+      });
+
+      await expect(register(api)).resolves.toMatchObject({ expenseId: 30 });
+    });
+  });
+
+  describe('medium', () => {
+    it('creates its own account line beside a card line of the same name', async () => {
+      const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
+
+      const result = await register(api, { creditCardId: null });
+
+      expect(result).toMatchObject({ createdLine: true, expenseId: 77 });
+      expect(api.createExpense.mock.calls[0][1]).not.toHaveProperty(
+        'creditCardId',
+      );
+      expect(api.updateMonthExpense).not.toHaveBeenCalledWith(
+        1,
+        MONTH_ID,
+        400,
+        expect.anything(),
+      );
+    });
+
+    it('creates its own card line beside an account line or another card', async () => {
+      const api = fakeApi({
+        expenses: [
+          botLine(30, 'Mercado VISA BdO', 1, null),
+          botLine(31, 'Mercado VISA BdO', 1, 3),
+        ],
+      });
+
+      const result = await register(api);
+
+      expect(result.createdLine).toBe(true);
+      expect(api.createExpense.mock.calls[0][1].creditCardId).toBe(2);
+    });
+  });
+
+  describe('messages arriving together', () => {
+    it('keeps both purchases on an existing line', async () => {
+      const api = fakeApi({ expenses: [existingLine], rows: [existingRow] });
+      const marks = alreadyWritten();
+
+      await Promise.all([
+        register(api, { amount: 80000 }, marks),
+        register(api, { amount: 20000 }, marks),
+      ]);
+
+      expect(api.updateMonthExpense).toHaveBeenLastCalledWith(
+        1,
+        MONTH_ID,
+        400,
+        { amount: 220000, creditCard: true },
+      );
+    });
+
+    it('creates and adds a new line only once', async () => {
+      const api = fakeApi();
+      const marks = fakeMarks();
+
+      const [, second] = await Promise.all([
+        register(api, { amount: 80000 }, marks),
+        register(api, { amount: 20000 }, marks),
+      ]);
+
+      expect(api.createExpense).toHaveBeenCalledTimes(1);
+      expect(api.addExpenseToMonth).toHaveBeenCalledTimes(1);
+      expect(second.newMonthTotal).toBe(100000);
+    });
+
+    it('goes on with the next one after a failure', async () => {
+      const api = fakeApi();
+      const marks = fakeMarks();
+      api.updateMonthExpense.mockRejectedValueOnce(httpError(500));
+
+      const [first, second] = await Promise.allSettled([
+        register(api, {}, marks),
+        register(api, { amount: 20000 }, marks),
+      ]);
+
+      expect(first.status).toBe('rejected');
+      expect(second).toMatchObject({ value: { newMonthTotal: 20000 } });
+    });
+
+    it('does not make one user wait for another', async () => {
+      const stuck = fakeApi();
+      stuck.getExpenses.mockReturnValue(new Promise(() => {}));
+      void register(stuck, { userId: 8 });
+
+      await expect(register(fakeApi(), { userId: 9 })).resolves.toMatchObject({
+        newMonthTotal: 80000,
+      });
     });
   });
 });

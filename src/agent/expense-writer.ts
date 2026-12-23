@@ -26,6 +26,8 @@ export interface RegisterExpenseResult {
 interface ExpenseLine {
   id: number;
   name: string;
+  description: string;
+  creditCardId: number | null;
 }
 
 interface Month {
@@ -40,6 +42,49 @@ export interface MonthMarks {
 }
 
 const logger = new Logger('ExpenseWriter');
+
+// The stamp on the lines the bot creates, and the only ones it writes to.
+const BOT_LINE = 'Registrado desde Telegram';
+
+// The last registration queued for each user.
+const queues = new Map<number, Promise<unknown>>();
+
+// A registration reads a row and writes it back, and the API has no increment:
+// two at once would lose one. One bot process polls Telegram, so queueing in
+// memory is enough.
+function oneAtATime<T>(userId: number, task: () => Promise<T>): Promise<T> {
+  const result = (queues.get(userId) ?? Promise.resolve()).then(task);
+  const tail: Promise<unknown> = result
+    .catch(() => undefined)
+    .then(() => {
+      if (queues.get(userId) === tail) queues.delete(userId);
+    });
+  queues.set(userId, tail);
+  return result;
+}
+
+// The bot's line for this name and medium, undefined if it has to be created.
+// A row keeps its line's card, so a line of another medium is another line.
+// A line declared by the owner is refused: writing to it would replace a
+// figure that nothing can restore.
+function findLine(
+  lines: ExpenseLine[],
+  { name, creditCardId }: RegisterExpenseInput,
+): ExpenseLine | undefined {
+  const matches = lines.filter(
+    (line) =>
+      sameName(line.name, name) && (line.creditCardId ?? null) === creditCardId,
+  );
+  const own = matches.find((line) => line.description === BOT_LINE);
+  if (!own && matches.length > 0) {
+    throw new Error(
+      `"${matches[0].name}" is a line not created by the bot, nothing was ` +
+        'written. Register it under another name, or mark it as paid if this ' +
+        'is its payment.',
+    );
+  }
+  return own;
+}
 
 // Built from local components: an ISO string would move the day in UTC-5.
 const firstOfMonth = (date: Date) =>
@@ -65,7 +110,15 @@ async function ensureMonth(
   }
 }
 
-export async function registerExpense(
+export function registerExpense(
+  api: FinanceApiService,
+  marks: MonthMarks,
+  input: RegisterExpenseInput,
+): Promise<RegisterExpenseResult> {
+  return oneAtATime(input.userId, () => write(api, marks, input));
+}
+
+async function write(
   api: FinanceApiService,
   marks: MonthMarks,
   input: RegisterExpenseInput,
@@ -73,17 +126,20 @@ export async function registerExpense(
   const { userId, amount, date, creditCardId } = input;
   const monthDate = firstOfMonth(date);
 
+  const lines = (await api.getExpenses(userId)) as ExpenseLine[];
+  // Before anything is written, so that a refusal leaves no trace.
+  let line = findLine(lines, input);
+
   const generatedNow = await ensureMonth(api, userId, monthDate);
   let month = (await api.getMonthByDate(userId, monthDate)) as Month;
 
-  const lines = (await api.getExpenses(userId)) as ExpenseLine[];
-  let line = lines.find((candidate) => sameName(candidate.name, input.name));
   const createdLine = !line;
   line ??= (await api.createExpense(userId, {
     name: input.name.trim(),
-    description: 'Registrado desde Telegram',
+    description: BOT_LINE,
     amount,
-    isRecurring: false,
+    // The API's convention: MONTHLY goes with isRecurring.
+    isRecurring: true,
     dueDay: date.getDate(),
     startAt: monthDate,
     expenseType: input.expenseTypeId,
