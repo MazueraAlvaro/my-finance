@@ -171,7 +171,7 @@ describe('cashPositionOf', () => {
       received: 5_000_000,
       paidCash: 1_000_000,
       unpaidCash: 1_000_000,
-      shortfall: 3_000_000,
+      cashLeft: 3_000_000,
     });
   });
 
@@ -188,38 +188,67 @@ describe('cashPositionOf', () => {
       received: 1_000_000,
       paidCash: 0,
       unpaidCash: 0,
-      shortfall: 1_000_000,
+      cashLeft: 1_000_000,
     });
   });
 
-  it('returns a negative shortfall when what is left does not cover what is unpaid', () => {
+  it('returns a negative cashLeft when what is left does not cover what is unpaid', () => {
     const month: MonthDTO = {
       monthIncomes: [{ amount: 1_000_000, received: true }],
       monthExpenses: [cash(800_000, true), cash(500_000, false)],
     };
-    expect(cashPositionOf(month).shortfall).toBe(-300_000);
+    expect(cashPositionOf(month).cashLeft).toBe(-300_000);
   });
 });
 
 describe('shouldAlert', () => {
+  // Built by cashPositionOf, as a caller gets it.
+  const position = (cashLeft: number) =>
+    cashPositionOf({
+      monthIncomes: [{ amount: 1_000_000, received: true }],
+      monthExpenses: [
+        {
+          amount: 1_000_000 - cashLeft,
+          paid: false,
+          creditCard: false,
+          creditCardId: null,
+        },
+      ],
+    });
+
   // alertedToday is true so that only the transition can make this pass.
   it('is true when it was non-negative and is now negative', () => {
-    expect(shouldAlert(100_000, -1, true)).toBe(true);
-    expect(shouldAlert(0, -1, true)).toBe(true);
+    expect(shouldAlert(position(100_000), position(-1), true)).toBe(true);
+    expect(shouldAlert(position(0), position(-1), true)).toBe(true);
   });
 
   // The branch that makes the alert exist: the current month is already
   // negative, so a transition-only alert would never fire.
   it('is true when it was already negative and today has no alert yet', () => {
-    expect(shouldAlert(-651_254, -700_000, false)).toBe(true);
+    expect(shouldAlert(position(-651_254), position(-700_000), false)).toBe(
+      true,
+    );
   });
 
   it('is false when it was already negative and today already alerted', () => {
-    expect(shouldAlert(-651_254, -700_000, true)).toBe(false);
+    expect(shouldAlert(position(-651_254), position(-700_000), true)).toBe(
+      false,
+    );
   });
 
   it('is false when it stays non-negative', () => {
-    expect(shouldAlert(500_000, 100_000, false)).toBe(false);
-    expect(shouldAlert(500_000, 0, false)).toBe(false);
+    expect(shouldAlert(position(500_000), position(100_000), false)).toBe(
+      false,
+    );
+    expect(shouldAlert(position(500_000), position(0), false)).toBe(false);
+  });
+
+  // A compile-time test: freeAmount ignores who has been paid and who has
+  // received, so a bare number must not type-check. Never called.
+  it('does not accept a bare number such as freeAmount', () => {
+    const misuse = (freeBefore: number, freeAfter: number) =>
+      // @ts-expect-error only the result of cashPositionOf is accepted
+      shouldAlert(freeBefore, freeAfter, false);
+    expect(misuse).toBeDefined();
   });
 });

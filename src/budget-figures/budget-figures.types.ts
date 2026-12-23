@@ -84,6 +84,16 @@ export interface MonthDTO {
   }>;
 }
 
+// What the money already received still covers. Produced by cashPositionOf.
+export interface CashPosition {
+  received: number;
+  paidCash: number;
+  unpaidCash: number;
+  // received - paidCash - unpaidCash. Positive is money to spare; negative
+  // means what is left does not cover what is still unpaid.
+  cashLeft: number;
+}
+
 export interface CalendarMonth {
   year: number;
   month: number; // 1-based, like the budget DTOs and unlike Date.getMonth()

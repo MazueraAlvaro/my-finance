@@ -4,6 +4,7 @@
 import type {
   BudgetMonthDTO,
   CalendarMonth,
+  CashPosition,
   MonthDTO,
   StatementMonth,
 } from './budget-figures.types';
@@ -16,30 +17,37 @@ const monthAfter = (date: Date, offset: number): CalendarMonth => {
 };
 
 /**
- * When a purchase made on `purchaseDate` is paid. A card that closes on the
- * month's last day has one answer. Any other closing day splits the month in
- * two statements (next month, or the one after), and both are returned even
- * though the day would tell them apart: the budget holds one aggregated line
- * per month and cannot honour that precision.
+ * The statement month(s) in which a card charge is paid.
+ *
+ * `chargeMonth` is what the API calls it: the month of the month row the
+ * expense sits in, NOT the day the owner says they bought. Only its year and
+ * month are read. A purchase of November 30 registered into December's row is
+ * a December charge; passing the purchase date would name a statement a month
+ * before the budget ever shows it.
+ *
+ * A card that closes on the month's last day has one answer. Any other closing
+ * day gives a range: which of the two statements takes the charge is decided
+ * by the line's `dueDay` (design 7.2a), and this layer does not know it. The
+ * purchase day does not decide it.
  */
 export function statementMonthOf(
-  purchaseDate: Date,
+  chargeMonth: Date,
   closingDay: number,
 ): StatementMonth {
   // Day 0 of the next month is the last day of this one.
   const daysInMonth = new Date(
-    purchaseDate.getFullYear(),
-    purchaseDate.getMonth() + 1,
+    chargeMonth.getFullYear(),
+    chargeMonth.getMonth() + 1,
     0,
   ).getDate();
 
   if (closingDay >= daysInMonth) {
-    return { kind: 'exact', ...monthAfter(purchaseDate, 1) };
+    return { kind: 'exact', ...monthAfter(chargeMonth, 1) };
   }
   return {
     kind: 'range',
-    first: monthAfter(purchaseDate, 1),
-    second: monthAfter(purchaseDate, 2),
+    first: monthAfter(chargeMonth, 1),
+    second: monthAfter(chargeMonth, 2),
   };
 }
 
@@ -71,12 +79,7 @@ export function cardConsumptionOf(
  * `freeAmount`, which ignores who has been paid and who has received:
  * subtracting the unpaid rows from it would count them twice.
  */
-export function cashPositionOf(month: MonthDTO): {
-  received: number;
-  paidCash: number;
-  unpaidCash: number;
-  shortfall: number;
-} {
+export function cashPositionOf(month: MonthDTO): CashPosition {
   let received = 0;
   for (const income of month.monthIncomes) {
     if (income.received) received += income.amount;
@@ -90,23 +93,23 @@ export function cashPositionOf(month: MonthDTO): {
     else unpaidCash += expense.amount;
   }
 
-  // Negative when what is left does not cover what is still unpaid.
   return {
     received,
     paidCash,
     unpaidCash,
-    shortfall: received - paidCash - unpaidCash,
+    cashLeft: received - paidCash - unpaidCash,
   };
 }
 
 /**
  * Alert on crossing into the negative, and otherwise once a day while it stays
- * there.
+ * there. Takes cash positions and not numbers so that `freeAmount` cannot be
+ * passed in (design 7.4).
  */
 export function shouldAlert(
-  before: number,
-  after: number,
+  before: CashPosition,
+  after: CashPosition,
   alertedToday: boolean,
 ): boolean {
-  return after < 0 && (before >= 0 || !alertedToday);
+  return after.cashLeft < 0 && (before.cashLeft >= 0 || !alertedToday);
 }
