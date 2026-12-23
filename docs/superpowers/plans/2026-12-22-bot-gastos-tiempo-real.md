@@ -665,6 +665,15 @@ Las pruebas usan mocks del API. Antes de dar la rama por buena, una pasada contr
 2. Sembrar `SERVICE_API_KEY` en los dos lados y una fila de `user_channel` con un chatId de prueba.
 3. Registrar un gasto de caja y uno de tarjeta por el bot.
 4. Comprobar en la base: `month_expense` tiene la fila, con `creditCard` correcto; y `GET /api/budget/<año>/<mes>` refleja el cambio.
-5. Comprobar la identidad de la regla de caja en el mes tocado: (Σ líneas de caja) + (Σ `cardPayments[].amount`) === `cashOutflow`.
+5. Comprobar la identidad de la regla de caja en el mes tocado: **Σ (líneas con `creditCard === false`, tal como las reporta el API) === `cashOutflow`**.
 
-El paso 5 es el que detectaría que el bot escribió una fila que rompe el presupuesto, y es la razón por la que se corre.
+**Corrección: la primera versión de este paso sumaba además `Σ cardPayments[].amount`, y eso DOBLE CONTABA.** Verificado contra el API real el 2026-12-22: una línea que paga una tarjeta (`paymentForCreditCardId`) ES una línea de caja, y el API ya la reporta con la cifra elevada. `cardPayments[]` no es un sumando aparte: es la *vista* de esas mismas líneas con su cálculo de piso.
+
+Lo verificado de extremo a extremo con el escritor real contra el API real:
+
+- Un cargo del 22-dic a una tarjeta de corte 15 aterriza en el extracto de **febrero 2027**, no en diciembre — el ciclo de facturación funciona.
+- Ese cargo **eleva** el pago de la tarjeta de su piso de 30.000 a 45.000 (`amount: max(baseline, Σ declared)`), y `declared` lo lista por nombre.
+- `cashOutflow` de febrero (145.000) usa la cifra **elevada**, no el monto propio de la línea (30.000).
+- La identidad, bien enunciada, se cumple: 100.000 + 45.000 = 145.000 === `cashOutflow`.
+
+Este paso es el que detectaría que el bot escribió una fila que rompe el presupuesto, y es la razón por la que se corre.
