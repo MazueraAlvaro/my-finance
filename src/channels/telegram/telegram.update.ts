@@ -35,6 +35,18 @@ export class TelegramUpdate {
 
     if (!text || !chatId) return;
 
+    // Sent apart from the handling: a reply that fails to arrive says nothing
+    // about what was saved, and telling the owner otherwise would have him send
+    // the expense again.
+    const reply = await this.answer(chatId, text);
+    try {
+      await ctx.reply(reply);
+    } catch (error) {
+      this.logger.error('Failed to send reply', (error as Error).message);
+    }
+  }
+
+  private async answer(chatId: string, text: string): Promise<string> {
     try {
       const { userId } = await this.financeApi.resolveUserByChannel(
         MessageChannel.TELEGRAM,
@@ -42,19 +54,13 @@ export class TelegramUpdate {
       );
 
       if (!userId) {
-        await ctx.reply(
-          'No se encontró un usuario asociado a este chat. Por favor contacta al administrador.',
-        );
-        return;
+        return 'No se encontró un usuario asociado a este chat. Por favor contacta al administrador.';
       }
 
-      const reply = await this.agent.handleMessage(userId, text);
-      await ctx.reply(reply);
+      return await this.agent.handleMessage(userId, text);
     } catch (error) {
-      this.logger.error('Error handling message', error?.message);
-      await ctx.reply(
-        'Lo siento, no puedo ayudarte en este momento. Tu mensaje no quedó guardado; intenta más tarde.',
-      );
+      this.logger.error('Error handling message', (error as Error).message);
+      return 'Lo siento, no puedo ayudarte en este momento. Tu mensaje no quedó guardado; intenta más tarde.';
     }
   }
 }

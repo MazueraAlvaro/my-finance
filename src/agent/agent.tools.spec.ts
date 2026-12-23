@@ -492,4 +492,71 @@ describe('executeTool', () => {
     expect(result.cards[0]).not.toHaveProperty('transactions');
     expect(result.expenseTypes).toEqual([{ id: 3, name: 'Alimentación' }]);
   });
+
+  it('reads the card list once per message, across tool calls', async () => {
+    const api = fakeApi();
+    await run(api, [
+      [toolUse('get_cards_and_accounts', {})],
+      [toolUse('register_expense', purchase({ paidWith: '1' }))],
+      [toolUse('budget_status', {})],
+    ]);
+
+    expect(api.getCreditCards).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the card list again for the next message', async () => {
+    const api = fakeApi();
+    await call(api, 'get_cards_and_accounts', {});
+    await call(api, 'get_cards_and_accounts', {});
+
+    expect(api.getCreditCards).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not keep a failed read of the card list', async () => {
+    const api = fakeApi();
+    api.getCreditCards.mockRejectedValueOnce(httpError(500));
+    const { results } = await run(api, [
+      [toolUse('get_cards_and_accounts', {}, 'a')],
+      [toolUse('get_cards_and_accounts', {}, 'b')],
+    ]);
+
+    expect(results[0].error).toBeDefined();
+    expect(results[1].cards).toHaveLength(2);
+  });
+
+  it.each(['list_month_expenses', 'budget_status'])(
+    'takes a null date as the current month in %s',
+    async (name) => {
+      jest.useFakeTimers({ now: new Date(2026, 11, 22) });
+      const api = fakeApi();
+      const result = await call(api, name, { date: null });
+
+      expect(result).not.toHaveProperty('error');
+      expect(api.getMonthByDate).toHaveBeenCalledWith(1, '2026-12-01');
+    },
+  );
+
+  it('generates the current month for budget_status, before reading its budget', async () => {
+    jest.useFakeTimers({ now: new Date(2026, 11, 22) });
+    const api = fakeApi();
+    api.getMonthByDate.mockRejectedValueOnce(httpError(404));
+    api.generateMonth.mockResolvedValue({});
+    const result = await call(api, 'budget_status', {});
+
+    expect(api.generateMonth).toHaveBeenCalledWith(1, '2026-12-01');
+    expect(result.cash.cashLeft).toBe(1_000_000);
+    expect(api.generateMonth.mock.invocationCallOrder[0]).toBeLessThan(
+      api.getBudgetMonth.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not generate another month for budget_status', async () => {
+    jest.useFakeTimers({ now: new Date(2026, 11, 22) });
+    const api = fakeApi();
+    api.getMonthByDate.mockRejectedValue(httpError(404));
+    const result = await call(api, 'budget_status', { date: '2027-03-01' });
+
+    expect(api.generateMonth).not.toHaveBeenCalled();
+    expect(result.cash).toBeNull();
+  });
 });

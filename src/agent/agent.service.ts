@@ -7,6 +7,7 @@ import { agentTools } from './agent.tools';
 import { MonthMarksService } from './month-marks.service';
 import {
   budgetStatus,
+  cardReader,
   describeFailure,
   getCardsAndAccounts,
   listMonthExpenses,
@@ -60,6 +61,8 @@ export class AgentService {
     let wrote = false;
     const unconfirmed = new Set<string>();
 
+    const listCards = cardReader(this.financeApi, userId);
+
     let iterations = 0;
     while (iterations < MAX_ITERATIONS) {
       iterations++;
@@ -105,7 +108,7 @@ export class AgentService {
                 'Not run: an earlier call of this tool may already have been ' +
                 'saved. Tell the user to check the dashboard first.',
             }
-          : await this.executeTool(userId, block);
+          : await this.executeTool(userId, block, listCards);
         const { outcome } = result as { outcome?: string };
         if (outcome === 'unknown') unconfirmed.add(block.name);
         if (
@@ -146,6 +149,7 @@ export class AgentService {
   private async executeTool(
     userId: number,
     block: Anthropic.ToolUseBlock,
+    listCards: ReturnType<typeof cardReader>,
   ): Promise<unknown> {
     const args = block.input as ToolArgs;
     this.logger.debug(`Executing tool: ${block.name}`, args);
@@ -158,19 +162,20 @@ export class AgentService {
             this.marks,
             userId,
             args,
+            listCards,
           );
 
         case 'mark_expense_paid':
           return await markExpensePaid(this.financeApi, userId, args);
 
         case 'budget_status':
-          return await budgetStatus(this.financeApi, userId, args);
+          return await budgetStatus(this.financeApi, userId, args, listCards);
 
         case 'list_month_expenses':
           return await listMonthExpenses(this.financeApi, userId, args);
 
         case 'get_cards_and_accounts':
-          return await getCardsAndAccounts(this.financeApi, userId);
+          return await getCardsAndAccounts(this.financeApi, userId, listCards);
 
         default:
           return { error: `Unknown tool: ${block.name}` };

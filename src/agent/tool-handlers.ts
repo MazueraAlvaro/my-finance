@@ -110,8 +110,9 @@ function parseDate(value: unknown): Date {
   );
 }
 
+// Models send null for an optional parameter they leave out.
 const optionalDate = (value: unknown) =>
-  value === undefined || value === '' ? new Date() : parseDate(value);
+  value == null || value === '' ? new Date() : parseDate(value);
 
 const calendarMonth = (date: Date): CalendarMonth => ({
   year: date.getFullYear(),
@@ -121,8 +122,22 @@ const calendarMonth = (date: Date): CalendarMonth => ({
 const isNotFound = (error: unknown) =>
   (error as HttpFailure).response?.status === 404;
 
-const listCards = async (api: FinanceApiService, userId: number) =>
-  (await api.getCreditCards(userId)) as Card[];
+// The card list, read once per message: the API sends every card with all its
+// transactions. A failed read is not kept.
+export function cardReader(api: FinanceApiService, userId: number) {
+  let read: Promise<Card[]> | undefined;
+  return () => {
+    read ??= (api.getCreditCards(userId) as Promise<Card[]>).catch(
+      (error: unknown) => {
+        read = undefined;
+        throw error;
+      },
+    );
+    return read;
+  };
+}
+
+type CardReader = ReturnType<typeof cardReader>;
 
 // Null when the month has not been generated.
 async function findMonth(
@@ -136,6 +151,20 @@ async function findMonth(
     if (!isNotFound(error)) throw error;
     return null;
   }
+}
+
+// The current month may not be generated yet, and without its rows nothing can
+// be marked as paid and there is no cash to report. Other months are not
+// created just by looking.
+async function findOrGenerateMonth(
+  api: FinanceApiService,
+  userId: number,
+  monthDate: string,
+): Promise<MonthRead | null> {
+  const month = await findMonth(api, userId, monthDate);
+  if (month || monthDate !== firstOfMonth(new Date())) return month;
+  await ensureMonth(api, userId, monthDate);
+  return findMonth(api, userId, monthDate);
 }
 
 // Each budget month is read once, however many cards ask for it.
@@ -176,6 +205,7 @@ export async function registerExpenseTool(
   marks: MonthMarks,
   userId: number,
   args: ToolArgs,
+  listCards: CardReader,
 ) {
   const name = typeof args.name === 'string' ? args.name.trim() : '';
   if (!name) throw new Error('name is required');
@@ -189,7 +219,7 @@ export async function registerExpenseTool(
   // Never guessed: it decides which month the money leaves in.
   let card: Card | undefined;
   if (paidWith?.trim().toLowerCase() !== 'cuenta') {
-    card = (await listCards(api, userId)).find(
+    card = (await listCards()).find(
       (candidate) => String(candidate.id) === String(paidWith).trim(),
     );
     if (!card) {
@@ -271,13 +301,7 @@ export async function listMonthExpenses(
   args: ToolArgs,
 ) {
   const monthDate = firstOfMonth(optionalDate(args.date));
-  let month = await findMonth(api, userId, monthDate);
-  // The current month may not be generated yet, and without its rows nothing
-  // can be marked as paid. Other months are not created just by looking.
-  if (!month && monthDate === firstOfMonth(new Date())) {
-    await ensureMonth(api, userId, monthDate);
-    month = await findMonth(api, userId, monthDate);
-  }
+  const month = await findOrGenerateMonth(api, userId, monthDate);
   if (!month) return { monthGenerated: false, expenses: [] };
 
   return {
@@ -297,13 +321,15 @@ export async function budgetStatus(
   api: FinanceApiService,
   userId: number,
   args: ToolArgs,
+  listCards: CardReader,
 ) {
   const date = optionalDate(args.date);
   const budgetOf = budgetReader(api, userId);
-  const [month, budget, cards] = await Promise.all([
-    findMonth(api, userId, firstOfMonth(date)),
+  // Before the budget: generating the month changes what the budget reads.
+  const month = await findOrGenerateMonth(api, userId, firstOfMonth(date));
+  const [budget, cards] = await Promise.all([
     budgetOf(calendarMonth(date)),
-    listCards(api, userId),
+    listCards(),
   ]);
 
   return {
@@ -329,9 +355,10 @@ export async function budgetStatus(
 export async function getCardsAndAccounts(
   api: FinanceApiService,
   userId: number,
+  listCards: CardReader,
 ) {
   const [rows, types] = await Promise.all([
-    listCards(api, userId),
+    listCards(),
     api.getExpenseTypes(userId) as Promise<Array<{ id: number; name: string }>>,
   ]);
 

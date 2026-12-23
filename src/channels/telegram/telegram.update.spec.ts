@@ -38,4 +38,13 @@ describe('TelegramUpdate', () => {
     expect(handleMessage).toHaveBeenCalled();
     expect(ctx.reply).toHaveBeenCalledWith('listo');
   });
+
+  it('never says nothing was saved when only sending the reply failed', async () => {
+    const { update, ctx } = setup(jest.fn(async () => 'Listo'));
+    ctx.reply.mockRejectedValueOnce(new Error('telegram down'));
+
+    await expect(update.onMessage(ctx as any)).resolves.toBeUndefined();
+
+    expect(ctx.reply.mock.calls).toEqual([['Listo']]);
+  });
 });
