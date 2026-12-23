@@ -33,13 +33,20 @@ const purchase = (over: Record<string, unknown> = {}) =>
 // A month with `received` in and whatever the bot writes paid out of it.
 function setup(
   script: unknown[],
-  { received = 100000, alerted = false, free = 1720000, planTold = false } = {},
+  {
+    received = 100000,
+    alerted = false,
+    free = 1720000,
+    planTold = false,
+    marked = true,
+  } = {},
 ) {
   const lines: any[] = [];
   const rows: any[] = [];
   const api = {
     getCreditCards: jest.fn(async () => [
       { id: 2, name: 'VISA BdO', closingDay: 15, isAccount: false },
+      { id: 4, name: 'Ahorros', closingDay: 30, isAccount: marked },
     ]),
     getExpenseTypes: jest.fn(async () => [{ id: 3, name: 'Alimentación' }]),
     getExpenses: jest.fn(async () => lines),
@@ -49,6 +56,10 @@ function setup(
     getMonthByDate: jest.fn(async () => ({
       id: 12,
       monthIncomes: [{ amount: received, received: true }],
+      monthExpenses: rows.map((row) => ({ ...row })),
+    })),
+    getMonthById: jest.fn(async () => ({
+      id: 12,
       monthExpenses: rows.map((row) => ({ ...row })),
     })),
     createExpense: jest.fn(async (_user: number, body: any) => {
@@ -270,6 +281,7 @@ describe('the reply to a registration', () => {
 
     expect(askPayment).toHaveBeenCalledWith([
       expect.objectContaining({ id: 2, name: 'VISA BdO' }),
+      expect.objectContaining({ id: 4, name: 'Ahorros' }),
     ]);
   });
 });
@@ -518,5 +530,153 @@ describe('a turn that ends without the model after marking a row', () => {
     await expect(agent.handleMessage(7, 'x')).resolves.toBe(
       `No sé si «Arriendo» quedó como pagado. Revisa el dashboard.\n\n${DOUBT}`,
     );
+  });
+});
+
+describe('a card list with no row marked as an account', () => {
+  const WARNING = 'Ninguna fila está marcada como cuenta';
+  const unmarked = { marked: false };
+  const ask = () => [
+    call('get_cards_and_accounts', { askingPayment: true }),
+    say('¿Con qué pagaste?'),
+  ];
+
+  it('is told to the owner along with the buttons, and logged', async () => {
+    const { agent } = setup(ask(), unmarked);
+    const askPayment = jest.fn();
+    const error = jest.spyOn(Logger.prototype, 'error');
+
+    const reply = await agent.handleMessage(7, 'gasté 80 mil', askPayment);
+
+    expect(reply.startsWith('¿Con qué pagaste?')).toBe(true);
+    expect(reply).toContain(WARNING);
+    expect(reply).toContain('«De la cuenta»');
+    expect(askPayment).toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('isAccount'));
+  });
+
+  it('is told with a card registration', async () => {
+    const { agent } = setup([purchase({ paidWith: '4' }), say('')], unmarked);
+
+    await expect(agent.handleMessage(7, 'x')).resolves.toContain(WARNING);
+  });
+
+  it('is told when a turn ends without the model after a write', async () => {
+    const { agent, rows } = setup(
+      [
+        call('get_cards_and_accounts', {}),
+        call('mark_expense_paid', { monthId: 12, monthExpenseId: 9 }),
+      ],
+      unmarked,
+    );
+    rows.push({ id: 9, amount: 5, expense: { name: 'Arriendo' } });
+
+    await expect(agent.handleMessage(7, 'x')).resolves.toContain(WARNING);
+  });
+
+  it('is not mentioned once a row is marked', async () => {
+    const { agent } = setup(ask());
+
+    await expect(agent.handleMessage(7, 'x')).resolves.toBe(
+      '¿Con qué pagaste?',
+    );
+  });
+});
+
+describe('marking a row as paid', () => {
+  const world = (input: Record<string, unknown>) => {
+    const made = setup([
+      call('mark_expense_paid', {
+        monthId: 12,
+        monthExpenseId: 9,
+        ...input,
+      }),
+      say(''),
+    ]);
+    made.rows.push({ id: 9, amount: 5, expense: { name: 'VISA BdO' } });
+    return made;
+  };
+
+  it('names the row without the model having listed it', async () => {
+    const { agent } = world({});
+
+    await expect(agent.handleMessage(7, 'x')).resolves.toBe(
+      'Marqué «VISA BdO» como pagado.',
+    );
+  });
+
+  it('names the amount it recorded', async () => {
+    const { agent } = world({ amount: 4800000 });
+
+    await expect(agent.handleMessage(7, 'x')).resolves.toBe(
+      'Marqué «VISA BdO» como pagado por $4.800.000.',
+    );
+  });
+
+  it('names the row when the outcome is unknown', async () => {
+    const { agent, api } = world({});
+    api.updateMonthExpense.mockRejectedValue(
+      Object.assign(new Error('timeout'), {
+        code: 'ECONNABORTED',
+        config: { method: 'patch' },
+      }),
+    );
+
+    await expect(agent.handleMessage(7, 'x')).resolves.toContain(
+      'No sé si «VISA BdO» quedó como pagado.',
+    );
+  });
+});
+
+describe('the log of a turn', () => {
+  let log: jest.SpyInstance;
+  beforeEach(() => {
+    log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+  });
+  const lines = () => log.mock.calls.map(([line]) => String(line));
+  const ask = async (script: unknown[], options = {}) => {
+    const { agent } = setup(script, options);
+    await agent.handleMessage(7, 'secreto').catch(() => undefined);
+    return lines();
+  };
+
+  it('shows an amount answered without reading the month', async () => {
+    expect(await ask([say('Te quedan $1.000.')])).toEqual([
+      'Turn: tools=none budget_status=no shortNotice=no amountInReply=yes',
+    ]);
+  });
+
+  it('shows that the month was read and the notice given', async () => {
+    expect(
+      await ask([call('budget_status', {}), say('Vas así.')], {
+        free: -651254,
+      }),
+    ).toEqual([
+      'Turn: tools=budget_status budget_status=ok shortNotice=yes amountInReply=yes',
+    ]);
+  });
+
+  it('counts the notice given with a registration', async () => {
+    const [line] = await ask([purchase(), say('')], { free: -651254 });
+
+    expect(line).toContain('budget_status=no shortNotice=yes');
+  });
+
+  it('shows a month that could not be read', async () => {
+    const { agent, api } = setup([call('budget_status', {}), say('No sé.')]);
+    api.getBudgetMonth.mockRejectedValue(new Error('down'));
+
+    await agent.handleMessage(7, 'x');
+
+    expect(lines()[0]).toContain('budget_status=failed shortNotice=no');
+  });
+
+  it('is written when the turn fails, and never holds what was typed', async () => {
+    const written = await ask([]);
+
+    expect(written).toEqual([
+      'Turn: tools=none budget_status=no shortNotice=no amountInReply=no',
+    ]);
+    expect(written.join()).not.toContain('secreto');
   });
 });

@@ -6,8 +6,9 @@ import { ConfigService } from '@nestjs/config';
 import { InjectBot } from 'nestjs-telegraf';
 import { Context, Telegraf } from 'telegraf';
 
-// A registration can take 10 API calls of 15 s each (150 s), plus the model.
-// Past four minutes something is stuck, and the bot goes back to listening.
+// A registration makes many API calls one after another, each with its own
+// timeout, plus the model: no limit here covers the slowest case. After four
+// minutes the bot goes back to listening anyway.
 // Timing out does not cancel the work: its reply is still sent when it ends.
 export const HANDLER_TIMEOUT_MS = 240_000;
 

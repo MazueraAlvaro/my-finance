@@ -58,6 +58,16 @@ export class FinanceApiService {
     return data;
   }
 
+  // An empty body, not a 404, when the user has no such month.
+  async getMonthById(userId: number, monthId: number): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.get<unknown>(`${this.baseUrl}/months/${monthId}`, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
   async generateMonth(userId: number, date: string): Promise<unknown> {
     const { data } = await firstValueFrom(
       this.http.post<unknown>(

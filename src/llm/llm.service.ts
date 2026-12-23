@@ -3,9 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import Anthropic from '@anthropic-ai/sdk';
 
 // A call that never ends would hold its chat's queue, and the bot would stop
-// answering there. A turn that saves takes up to 150 s of API calls (10 of
-// 15 s), and the Telegram handler has 240 s: a stuck call gets less than the
-// 90 s between them.
+// answering there. This bounds each model call, not the turn: a turn that saves
+// also makes many API calls one after another, and can outlive the Telegram
+// handler's timeout, which cancels nothing (see polling.ts).
 const ATTEMPT_TIMEOUT_MS = 40_000;
 export const DEADLINE_MS = 80_000;
 

@@ -53,6 +53,10 @@ function fakeApi(rows: any[] = []) {
       monthIncomes: [{ amount: 1_000_000, received: true }],
       monthExpenses: monthExpenses.map((row) => ({ ...row })),
     })),
+    getMonthById: jest.fn(async () => ({
+      id: 12,
+      monthExpenses: monthExpenses.map((row) => ({ ...row })),
+    })),
     addExpenseToMonth: jest.fn(
       async (_u: number, _m: number, expenseId: number) => {
         monthExpenses.push({
@@ -398,26 +402,91 @@ describe('executeTool', () => {
     expect(result.error).not.toMatch(/not created by the bot/);
   });
 
-  it('marks a month expense row as paid', async () => {
-    const api = fakeApi();
-    const result = await call(api, 'mark_expense_paid', {
-      monthId: 12,
-      monthExpenseId: 34,
-    });
+  const owed = () =>
+    fakeApi([{ id: 34, amount: 4_300_000, expense: { name: 'VISA BdO' } }]);
+  const paying = { monthId: 12, monthExpenseId: 34 };
 
+  it('marks a month expense row as paid, and names it', async () => {
+    const api = owed();
+    const result = await call(api, 'mark_expense_paid', paying);
+
+    expect(api.getMonthById).toHaveBeenCalledWith(1, 12);
     expect(api.updateMonthExpense).toHaveBeenCalledWith(1, 12, 34, {
       paid: true,
     });
-    expect(result).toEqual({ markedPaid: true });
+    expect(result).toEqual({ markedPaid: true, name: 'VISA BdO' });
+  });
+
+  it('records the amount really paid', async () => {
+    const api = owed();
+    await call(api, 'mark_expense_paid', { ...paying, amount: 4_800_000 });
+
+    expect(api.updateMonthExpense).toHaveBeenCalledWith(1, 12, 34, {
+      paid: true,
+      amount: 4_800_000,
+    });
+  });
+
+  it('takes a null amount as not given', async () => {
+    const api = owed();
+    await call(api, 'mark_expense_paid', { ...paying, amount: null });
+
+    expect(api.updateMonthExpense.mock.calls[0][3]).toEqual({ paid: true });
+  });
+
+  it.each(['4800000', 0, -1, 4.5])(
+    'marks nothing with %p as the amount',
+    async (amount) => {
+      const api = owed();
+      const result = await call(api, 'mark_expense_paid', {
+        ...paying,
+        amount,
+      });
+
+      expect(result.outcome).toBe('not_registered');
+      expect(api.updateMonthExpense).not.toHaveBeenCalled();
+    },
+  );
+
+  it('offers an optional integer amount in the schema', () => {
+    const schema = agentTools.find((t) => t.name === 'mark_expense_paid')!
+      .input_schema as any;
+
+    expect(schema.properties.amount.type).toBe('integer');
+    expect(schema.required).not.toContain('amount');
+  });
+
+  // The API answers an empty body for a month that is not the user's.
+  it.each([
+    ['a row of another month', undefined],
+    ['a month that is not there', ''],
+  ])('marks nothing for %s', async (_name, month) => {
+    const api = owed();
+    if (month !== undefined) {
+      api.getMonthById.mockResolvedValue(month as never);
+    }
+    const result = await call(api, 'mark_expense_paid', {
+      monthId: 12,
+      monthExpenseId: 99,
+    });
+
+    expect(result.outcome).toBe('not_registered');
+    expect(api.updateMonthExpense).not.toHaveBeenCalled();
+  });
+
+  it('says it was not marked when the month cannot be read', async () => {
+    const api = owed();
+    api.getMonthById.mockRejectedValue(netError('ECONNABORTED', 'get'));
+    const result = await call(api, 'mark_expense_paid', paying);
+
+    expect(result.outcome).toBe('not_registered');
+    expect(api.updateMonthExpense).not.toHaveBeenCalled();
   });
 
   it('says a timed-out mark may have been applied', async () => {
-    const api = fakeApi();
+    const api = owed();
     api.updateMonthExpense.mockRejectedValue(netError('ECONNABORTED', 'patch'));
-    const result = await call(api, 'mark_expense_paid', {
-      monthId: 12,
-      monthExpenseId: 34,
-    });
+    const result = await call(api, 'mark_expense_paid', paying);
 
     expect(result.outcome).toBe('unknown');
   });

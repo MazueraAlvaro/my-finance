@@ -43,7 +43,7 @@ export const agentTools: Anthropic.Tool[] = [
   {
     name: 'mark_expense_paid',
     description:
-      'Marca como pagado un gasto que ya está en el mes ("ya pagué el arriendo"). Los ids salen de list_month_expenses. No registra un gasto nuevo. Si devuelve un error, haz lo que el error dice y no vuelvas a llamarla por tu cuenta.',
+      'Marca como pagado un gasto que ya está en el mes ("ya pagué el arriendo"). Los ids salen de list_month_expenses. Si dijo cuánto pagó ("ya pagué la VISA, fueron 4.800.000"), pásalo en amount: reemplaza el estimado de la fila. No registra un gasto nuevo. Si devuelve un error, haz lo que el error dice y no vuelvas a llamarla por tu cuenta.',
     input_schema: {
       type: 'object',
       properties: {
@@ -51,6 +51,11 @@ export const agentTools: Anthropic.Tool[] = [
         monthExpenseId: {
           type: 'integer',
           description: 'monthExpenseId de la fila pagada',
+        },
+        amount: {
+          type: 'integer',
+          description:
+            'Lo que de verdad pagó, en pesos sin separadores. Solo si lo dijo.',
         },
       },
       required: ['monthId', 'monthExpenseId'],

@@ -34,6 +34,16 @@ import {
 
 const MAX_ITERATIONS = 5;
 
+// Without the mark the API cannot tell an account from a card (design 7.5), and
+// nothing here may guess it from a name. Only the owner can set it.
+const NO_ACCOUNT_MARKED =
+  '⚠️ Ninguna fila está marcada como cuenta, así que las trato todas como ' +
+  'tarjetas de crédito, también las que sean cuentas de ahorros. Si pagaste ' +
+  'por transferencia o débito, elige «De la cuenta», no el nombre de la ' +
+  'cuenta; si ya quedó como tarjeta, corrígelo en el dashboard. Se arregla ' +
+  'marcando esas filas como cuenta (isAccount) en el API o la base de datos: ' +
+  'la web todavía no lo permite.';
+
 export function buildSystemPrompt(): string {
   const now = new Date();
   // Local components: an ISO string names tomorrow after 19:00 in UTC-5.
@@ -90,6 +100,13 @@ interface Turn {
   rowNames: Map<number, string>;
   // The months asked about that do not close, by `year-month`.
   askedShort: Map<string, CalendarMonth & { freeAmount: number }>;
+  // The card list was read and no row of it is marked as an account.
+  noAccountMarked: boolean;
+  // For the log: the tools called, how budget_status went, and whether the
+  // owner was told that a month does not close.
+  calls: string[];
+  budgetStatus: 'no' | 'ok' | 'failed';
+  shortNotice: boolean;
 }
 
 const sameName = (a: string, b: string) =>
@@ -137,6 +154,11 @@ function record(
     };
 
   if (outcome === 'unknown') turn.inDoubt = true;
+  turn.calls.push(block.name);
+  if (block.name === 'budget_status') {
+    if (month) turn.budgetStatus = 'ok';
+    else if (turn.budgetStatus === 'no') turn.budgetStatus = 'failed';
+  }
 
   for (const row of expenses ?? []) {
     if (row.name) turn.rowNames.set(row.monthExpenseId, row.name);
@@ -160,8 +182,12 @@ function record(
   if (block.name === 'mark_expense_paid') {
     const name = turn.rowNames.get(args.monthExpenseId as number);
     const what = name ? `«${name}»` : 'un gasto';
-    if (markedPaid) turn.notes.push(`Marqué ${what} como pagado.`);
-    else if (outcome === 'unknown') {
+    if (markedPaid) {
+      // Validated by the handler: it did not write anything else.
+      const paid =
+        typeof args.amount === 'number' ? ` por ${pesos(args.amount)}` : '';
+      turn.notes.push(`Marqué ${what} como pagado${paid}.`);
+    } else if (outcome === 'unknown') {
       turn.notes.push(
         `No sé si ${what} quedó como pagado. Revisa el dashboard.`,
       );
@@ -194,6 +220,46 @@ export class AgentService {
     userMessage: string,
     askPayment?: (rows: Card[]) => void,
   ): Promise<string> {
+    const turn: Turn = {
+      registered: [],
+      failed: [],
+      notes: [],
+      inDoubt: false,
+      rowNames: new Map(),
+      askedShort: new Map(),
+      noAccountMarked: false,
+      calls: [],
+      budgetStatus: 'no',
+      shortNotice: false,
+    };
+    let reply: string | undefined;
+    try {
+      reply = await this.runTurn(userId, userMessage, turn, askPayment);
+      return reply;
+    } finally {
+      this.logTurn(turn, reply);
+    }
+  }
+
+  // A question about the month answered without budget_status quotes figures
+  // from the history and skips the notice, and nothing can force the call: this
+  // is what shows how often. Never the text of either side.
+  private logTurn(turn: Turn, reply: string | undefined): void {
+    const yesNo = (value: boolean) => (value ? 'yes' : 'no');
+    this.logger.log(
+      `Turn: tools=${turn.calls.join(',') || 'none'} ` +
+        `budget_status=${turn.budgetStatus} ` +
+        `shortNotice=${yesNo(turn.shortNotice)} ` +
+        `amountInReply=${yesNo(/\$\s?\d/.test(reply ?? ''))}`,
+    );
+  }
+
+  private async runTurn(
+    userId: number,
+    userMessage: string,
+    turn: Turn,
+    askPayment?: (rows: Card[]) => void,
+  ): Promise<string> {
     const history = await this.conversation.getHistory(String(userId));
     const messages: Anthropic.MessageParam[] = [
       ...history,
@@ -206,16 +272,16 @@ export class AgentService {
     // The rows to offer, once the model says it is asking for the payment.
     let offer: Card[] | undefined;
     const unconfirmed = new Set<string>();
-    const turn: Turn = {
-      registered: [],
-      failed: [],
-      notes: [],
-      inDoubt: false,
-      rowNames: new Map(),
-      askedShort: new Map(),
-    };
 
-    const listCards = cardReader(this.financeApi, userId);
+    const listCards = cardReader(this.financeApi, userId, (cards) => {
+      // With no rows there is nothing to mistake for a card.
+      if (cards.length === 0 || cards.some((card) => card.isAccount)) return;
+      turn.noAccountMarked = true;
+      this.logger.error(
+        `User ${userId}: none of the ${cards.length} card rows has isAccount. ` +
+          'Any savings account among them is being treated as a credit card.',
+      );
+    });
 
     let iterations = 0;
     while (iterations < MAX_ITERATIONS) {
@@ -247,7 +313,7 @@ export class AgentService {
         if (!textBlock?.text && wrote) {
           return this.closeAfterWrite(userId, userMessage, turn, false);
         }
-        const notices = await this.askedNotices(userId, turn);
+        const notices = await this.notices(userId, turn);
         const reply = [
           textBlock?.text || 'Lo siento, no pude procesar tu mensaje.',
           ...notices,
@@ -276,7 +342,7 @@ export class AgentService {
                 'Not run: an earlier call of this tool may already have been ' +
                 'saved. Tell the user to check the dashboard first.',
             }
-          : await this.executeTool(userId, block, listCards);
+          : await this.executeTool(userId, block, listCards, turn.rowNames);
         const { outcome, error } = result as {
           outcome?: string;
           error?: string;
@@ -349,7 +415,7 @@ export class AgentService {
     blocks.push(...failureLines(turn));
     blocks.push(...turn.notes);
     if (rest) blocks.push(rest);
-    blocks.push(...(await this.askedNotices(userId, turn)));
+    blocks.push(...(await this.notices(userId, turn)));
 
     const reply = blocks.join('\n\n');
     await this.conversation.addMessages(String(userId), [
@@ -357,6 +423,13 @@ export class AgentService {
       { role: 'assistant', content: reply },
     ]);
     return reply;
+  }
+
+  // What the code adds after everything else.
+  private async notices(userId: number, turn: Turn): Promise<string[]> {
+    const notices = await this.askedNotices(userId, turn);
+    if (turn.noAccountMarked) notices.push(NO_ACCOUNT_MARKED);
+    return notices;
   }
 
   // Said whenever the month is asked about, whether or not it was said before.
@@ -372,6 +445,7 @@ export class AgentService {
           result.freeAmount! < 0,
       );
       notices.push(planShortNotice(freeAmount, month, new Date(), given));
+      turn.shortNotice = true;
       await this.conversation.markPlanShortTold(userId, month);
     }
     return notices;
@@ -399,6 +473,7 @@ export class AgentService {
       return undefined;
     }
     await this.conversation.markPlanShortTold(userId, { year, month });
+    turn.shortNotice = true;
     return last;
   }
 
@@ -467,7 +542,7 @@ export class AgentService {
     } else if (cutShort) {
       blocks.push('No pude terminar el resto de tu mensaje.');
     }
-    blocks.push(...(await this.askedNotices(userId, turn)));
+    blocks.push(...(await this.notices(userId, turn)));
     const reply = blocks.join('\n\n');
     await this.conversation.addMessages(String(userId), [
       { role: 'user', content: userMessage },
@@ -480,6 +555,7 @@ export class AgentService {
     userId: number,
     block: Anthropic.ToolUseBlock,
     listCards: ReturnType<typeof cardReader>,
+    rowNames: Turn['rowNames'],
   ): Promise<unknown> {
     const args = block.input as ToolArgs;
     this.logger.debug(`Executing tool: ${block.name}`, args);
@@ -496,7 +572,7 @@ export class AgentService {
           );
 
         case 'mark_expense_paid':
-          return await markExpensePaid(this.financeApi, userId, args);
+          return await markExpensePaid(this.financeApi, userId, args, rowNames);
 
         case 'budget_status':
           return await budgetStatus(this.financeApi, userId, args, listCards);

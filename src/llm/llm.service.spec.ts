@@ -93,8 +93,7 @@ describe('LlmService time limit', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
-  it('ends a stuck call inside the handler that owns it', () => {
-    const registration = 10 * 15_000;
-    expect(registration + DEADLINE_MS).toBeLessThan(HANDLER_TIMEOUT_MS);
+  it('gives up on a model call well inside the handler timeout', () => {
+    expect(DEADLINE_MS).toBeLessThan(HANDLER_TIMEOUT_MS / 2);
   });
 });

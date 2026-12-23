@@ -124,11 +124,19 @@ const isNotFound = (error: unknown) =>
   (error as HttpFailure).response?.status === 404;
 
 // The card list, read once per message: the API sends every card with all its
-// transactions. A failed read is not kept.
-export function cardReader(api: FinanceApiService, userId: number) {
+// transactions. A failed read is not kept. `onRead` sees each list that is.
+export function cardReader(
+  api: FinanceApiService,
+  userId: number,
+  onRead?: (cards: Card[]) => void,
+) {
   let read: Promise<Card[]> | undefined;
   return () => {
-    read ??= (api.getCreditCards(userId) as Promise<Card[]>).catch(
+    read ??= (api.getCreditCards(userId) as Promise<Card[]>).then(
+      (cards) => {
+        onRead?.(cards);
+        return cards;
+      },
       (error: unknown) => {
         read = undefined;
         throw error;
@@ -283,18 +291,37 @@ export async function registerExpenseTool(
   }
 }
 
+// `rowNames` gets the row's name before the write, so that the reply can name
+// it whatever becomes of the write.
 export async function markExpensePaid(
   api: FinanceApiService,
   userId: number,
   args: ToolArgs,
+  rowNames: Map<number, string>,
 ) {
-  await api.updateMonthExpense(
-    userId,
-    integerArg(args, 'monthId'),
-    integerArg(args, 'monthExpenseId'),
-    { paid: true },
-  );
-  return { markedPaid: true };
+  const monthId = integerArg(args, 'monthId');
+  const monthExpenseId = integerArg(args, 'monthExpenseId');
+  // What was really paid replaces the estimate in the row.
+  const amount = args.amount == null ? undefined : integerArg(args, 'amount');
+
+  // The ids come from the model: a row it picked wrongly must at least be
+  // named, and one that is not of this month is not written.
+  const month = (await api.getMonthById(userId, monthId)) as MonthRead | null;
+  const row = month?.monthExpenses?.find(({ id }) => id === monthExpenseId);
+  if (!row) {
+    throw new Error(
+      `Row ${monthExpenseId} is not in month ${monthId}. Look it up with ` +
+        'list_month_expenses.',
+    );
+  }
+  const name = row.expense?.name;
+  if (name) rowNames.set(monthExpenseId, name);
+
+  await api.updateMonthExpense(userId, monthId, monthExpenseId, {
+    paid: true,
+    ...(amount !== undefined ? { amount } : {}),
+  });
+  return { markedPaid: true, name };
 }
 
 export async function listMonthExpenses(

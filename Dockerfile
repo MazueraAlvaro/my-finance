@@ -2,8 +2,8 @@ FROM node:19-alpine AS build
 
 WORKDIR /my-finance
 
-COPY package.json package.json
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 COPY . .
 RUN npm run build
