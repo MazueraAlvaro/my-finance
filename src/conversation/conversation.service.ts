@@ -6,6 +6,8 @@ import Anthropic from '@anthropic-ai/sdk';
 
 const MAX_TURNS = 20;
 const TTL_SECONDS = 3600;
+// Outlives the day it marks; the key itself carries the day.
+const ALERT_TTL_SECONDS = 48 * 3600;
 
 @Injectable()
 export class ConversationService implements OnModuleDestroy {
@@ -45,6 +47,34 @@ export class ConversationService implements OnModuleDestroy {
       );
     } catch (error) {
       this.logger.error('Failed to save conversation history', error?.message);
+    }
+  }
+
+  // The owner's day, from local components.
+  private alertKey(userId: number): string {
+    const now = new Date();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `alert:${userId}:${now.getFullYear()}-${month}-${day}`;
+  }
+
+  // True when it cannot be told: a missed reminder is better than a warning on
+  // every message.
+  async wasAlertedToday(userId: number): Promise<boolean> {
+    try {
+      return (await this.redis.exists(this.alertKey(userId))) === 1;
+    } catch (error) {
+      this.logger.error('Failed to read the alert mark', error?.message);
+      return true;
+    }
+  }
+
+  // Never throws: the purchase that raised the warning is already saved.
+  async markAlertedToday(userId: number): Promise<void> {
+    try {
+      await this.redis.set(this.alertKey(userId), '1', 'EX', ALERT_TTL_SECONDS);
+    } catch (error) {
+      this.logger.error('Failed to save the alert mark', error?.message);
     }
   }
 

@@ -134,6 +134,8 @@ function makeAgent(
   const conversation = {
     getHistory: jest.fn(async () => []),
     addMessages: jest.fn(async () => undefined),
+    wasAlertedToday: jest.fn(async () => false),
+    markAlertedToday: jest.fn(async () => undefined),
   };
   const marks = {
     get: jest.fn(async () => null),
@@ -364,14 +366,16 @@ describe('executeTool', () => {
     expect(conversation.addMessages).toHaveBeenCalled();
   });
 
-  it('does not say the message was not processed after a silent write', async () => {
+  // The model is told to add nothing after a registration.
+  it('confirms a write even when the model says nothing', async () => {
     const { reply } = await run(
       fakeApi(),
       [[toolUse('register_expense', purchase())]],
       { silent: true },
     );
 
-    expect(reply).toMatch(/dashboard/i);
+    expect(reply).toContain('Listo: $80.000 de la cuenta');
+    expect(reply).not.toMatch(/no pude/i);
   });
 
   it('still fails the message when the model fails before any write', async () => {

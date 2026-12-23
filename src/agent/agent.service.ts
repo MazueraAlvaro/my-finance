@@ -3,7 +3,14 @@ import { ConversationService } from 'src/conversation/conversation.service';
 import { FinanceApiService } from 'src/finance-api/finance-api.service';
 import { LlmService } from 'src/llm/llm.service';
 import Anthropic from '@anthropic-ai/sdk';
+import { shouldAlert } from 'src/budget-figures/budget-figures';
+import type {
+  CashPosition,
+  StatementMonth,
+} from 'src/budget-figures/budget-figures.types';
 import { agentTools } from './agent.tools';
+import { firstOfMonth } from './expense-writer';
+import { buildReply, pesos, Registration, ReplyFigures } from './reply';
 import { MonthMarksService } from './month-marks.service';
 import {
   budgetStatus,
@@ -20,23 +27,112 @@ import {
 
 const MAX_ITERATIONS = 5;
 
-function buildSystemPrompt(): string {
-  const today = new Date().toISOString().split('T')[0];
-  return `Eres un asistente de finanzas personales llamado "Mis Finanzas".
-Ayudas al usuario a registrar transacciones bancarias, revisar su gasto y entender su situación financiera.
+export function buildSystemPrompt(): string {
+  const now = new Date();
+  // Local components: an ISO string names tomorrow after 19:00 in UTC-5.
+  const day = String(now.getDate()).padStart(2, '0');
+  const today = `${firstOfMonth(now).slice(0, 8)}${day}`;
+  return `Eres "Mis Finanzas", el asistente de gastos de una sola persona. Haces tres cosas: registrar gastos, marcar como pagado un gasto que ya estaba en el mes y contar cómo va el mes.
 
-Cuando el mensaje del usuario sea una notificación bancaria (SMS de banco, alerta de tarjeta, comprobante de pago), extrae los datos y llama a \`register_transaction\` de inmediato, sin pedir confirmación. Si algún campo requerido no puede inferirse del texto, pregunta únicamente por ese campo antes de registrar.
+Registrar un gasto (\`register_expense\`):
+- Lo único que preguntas es de dónde salió la plata, si no lo dijo. Nunca lo supongas.
+- La fecha (hoy, si no dice otra), la línea y el tipo los asumes sin preguntar; la respuesta se los dice para que corrija.
+- Cada línea es un tipo de gasto en un medio de pago ("Mercado VISA BdO", "Mercado cuenta"). Usa el mismo nombre para el mismo gasto.
+- Los ids de tarjetas, cuentas y tipos salen de \`get_cards_and_accounts\`.
+- Solo está registrado lo que \`register_expense\` confirmó. Nunca digas que anotaste algo sin haberla llamado.
+- La confirmación y sus cifras las escribe el sistema, no tú. Después de registrar no las repitas: escribe solo la pregunta que te quede pendiente, si la hay.
+- Si una herramienta devuelve un error, haz lo que el error dice.
 
-Herramientas disponibles:
-- \`register_transaction\`: registra una transacción. El servidor asigna la categoría automáticamente; no la pidas al usuario.
-- \`get_credit_cards\`: lista las tarjetas registradas del usuario (incluye últimos 4 dígitos). Úsala cuando el usuario pregunte por sus tarjetas o necesites relacionar una transacción con una tarjeta específica.
-- \`get_transactions_by_cards\`: transacciones del período agrupadas por tarjeta. Úsala cuando el usuario quiera ver sus movimientos divididos por tarjeta.
-- \`get_category_summary\`: cuánto gastó el usuario en cada categoría (alimentación, transporte, entretenimiento, etc.) en un período. Úsala para preguntas de desglose categórico.
-- \`get_month_by_date\`: resumen mensual completo (ingresos, gastos totales y balance) para el mes que contiene la fecha indicada. Úsala para preguntas generales como "¿cómo va mi mes?" o "¿cuánto gasté en marzo?".
-- \`get_transaction_categories\`: lista de categorías disponibles en el sistema. Úsala solo si el usuario pregunta explícitamente qué categorías existen.
+Preguntar de dónde salió la plata:
+- Cada vez que vayas a preguntarlo, llama antes \`get_cards_and_accounts\` con askingPayment: true. Es lo único que muestra los botones.
+- Pregunta por un solo gasto a la vez.
+- Un botón de tarjeta llega como "Con la tarjeta VISA (id 3)": paidWith es el número del id, 3, no el texto. El de la cuenta llega como "cuenta": paidWith es "cuenta".
 
-Responde siempre en el idioma en que escribe el usuario. Sé conciso y directo.
+Marcar pagado ("ya pagué el arriendo"): busca la fila con \`list_month_expenses\` y márcala con \`mark_expense_paid\`. No lo registres como gasto nuevo.
+
+Cómo va el mes: usa \`budget_status\`, y \`list_month_expenses\` para lo que falta por pagar.
+- cash.cashLeft positivo es lo que sobra de lo recibido; negativo, lo que falta. freeAmount es otra cifra: lo libre según el plan del mes.
+- En las tarjetas, declared y baseline (lo que suele pagarse) no se suman. Con baseline 0 no hay histórico. Con figures null no hay cifras, que no es cero.
+- Si el extracto es un rango, nombra los dos meses ("enero o febrero, según el corte"), nunca uno solo.
+
+Responde en español, breve y directo, con montos como $80.000.
 Hoy es ${today}.`;
+}
+
+// The part of register_expense's result that the reply is composed from.
+type Registered = Registration & {
+  cashBefore?: CashPosition | null;
+  cashAfter?: CashPosition | null;
+  freeAmount?: number;
+  statement?: StatementMonth | null;
+  consumption?: ReplyFigures['consumption'] | null;
+  figuresUnavailable?: string;
+};
+
+// What a turn did, for the reply that the code writes.
+interface Turn {
+  registered: Array<Registered & { expenseTypeId: number }>;
+  // Attempts that did not register, or may have.
+  failed: Array<{ name: string; amount: number; unknown: boolean }>;
+  // What else the code has to say.
+  notes: string[];
+  // Names of the rows listed, by id.
+  rowNames: Map<number, string>;
+}
+
+const sameName = (a: string, b: string) =>
+  a.trim().toLocaleLowerCase('es') === b.trim().toLocaleLowerCase('es');
+
+// From the model's text, only what it asks: a question asserts no figure.
+const questionsIn = (text = '') => (text.match(/¿[^¿?]*\?/g) ?? []).join(' ');
+
+function record(
+  turn: Turn,
+  block: Anthropic.ToolUseBlock,
+  result: unknown,
+): void {
+  const args = block.input as ToolArgs;
+  const { registered, outcome, markedPaid, expenses } = result as {
+    registered?: boolean;
+    outcome?: string;
+    markedPaid?: boolean;
+    expenses?: Array<{ monthExpenseId: number; name?: string }>;
+  };
+
+  for (const row of expenses ?? []) {
+    if (row.name) turn.rowNames.set(row.monthExpenseId, row.name);
+  }
+
+  if (block.name === 'register_expense') {
+    if (registered) {
+      turn.registered.push({
+        ...(result as Registered),
+        expenseTypeId: args.expenseTypeId as number,
+      });
+    } else {
+      turn.failed.push({
+        name: String(args.name),
+        amount: Number(args.amount),
+        unknown: outcome === 'unknown',
+      });
+    }
+  }
+
+  if (block.name === 'mark_expense_paid') {
+    const name = turn.rowNames.get(args.monthExpenseId as number);
+    const what = name ? `«${name}»` : 'un gasto';
+    if (markedPaid) turn.notes.push(`Marqué ${what} como pagado.`);
+    else if (outcome === 'unknown') {
+      turn.notes.push(
+        `No sé si ${what} quedó como pagado. Revisa el dashboard.`,
+      );
+    } else turn.notes.push(`No pude marcar ${what} como pagado.`);
+  }
+
+  // Its figures would have to come through the model's text, which is not sent.
+  if (block.name === 'budget_status') {
+    turn.notes.push('Para ver cómo va el mes, pregúntamelo aparte.');
+  }
 }
 
 @Injectable()
@@ -69,6 +165,12 @@ export class AgentService {
     // The rows to offer, once the model says it is asking for the payment.
     let offer: Card[] | undefined;
     const unconfirmed = new Set<string>();
+    const turn: Turn = {
+      registered: [],
+      failed: [],
+      notes: [],
+      rowNames: new Map(),
+    };
 
     const listCards = cardReader(this.financeApi, userId);
 
@@ -85,7 +187,7 @@ export class AgentService {
         );
       } catch (error) {
         if (!wrote) throw error;
-        return this.closeAfterWrite(userId, userMessage);
+        return this.closeAfterWrite(userId, userMessage, turn);
       }
       messages.push({ role: 'assistant', content: response.content });
 
@@ -93,8 +195,13 @@ export class AgentService {
         const textBlock = response.content.find(
           (b): b is Anthropic.TextBlock => b.type === 'text',
         );
+        // The model's own account of a registration is never sent.
+        if (turn.registered.length > 0) {
+          const asked = questionsIn(textBlock?.text);
+          return this.reportRegistrations(userId, userMessage, turn, asked);
+        }
         if (!textBlock?.text && wrote) {
-          return this.closeAfterWrite(userId, userMessage);
+          return this.closeAfterWrite(userId, userMessage, turn);
         }
         const reply =
           textBlock?.text || 'Lo siento, no pude procesar tu mensaje.';
@@ -139,6 +246,7 @@ export class AgentService {
         ) {
           wrote = true;
         }
+        record(turn, block, result);
         toolResults.push({
           type: 'tool_result',
           tool_use_id: block.id,
@@ -148,8 +256,107 @@ export class AgentService {
       messages.push({ role: 'user', content: toolResults });
     }
 
-    if (wrote) return this.closeAfterWrite(userId, userMessage);
+    if (wrote) return this.closeAfterWrite(userId, userMessage, turn);
     return 'Lo siento, no pude completar la operación.';
+  }
+
+  // One block per purchase, then what else happened, in the code's words.
+  private async reportRegistrations(
+    userId: number,
+    userMessage: string,
+    turn: Turn,
+    rest: string,
+  ): Promise<string> {
+    const today = new Date();
+    const thisMonth = firstOfMonth(today).slice(0, 8);
+    // The warning is about making it to the end of the current month.
+    const alerting = await this.alertFor(
+      userId,
+      turn.registered.filter((result) => result.date.startsWith(thisMonth)),
+    );
+
+    const blocks: string[] = [];
+    for (const result of turn.registered) {
+      const figures: ReplyFigures | null = result.figuresUnavailable
+        ? null
+        : {
+            freeAmount: result.freeAmount!,
+            cashBefore: result.cashBefore?.cashLeft ?? null,
+            cashAfter: result.cashAfter?.cashLeft ?? null,
+            statement: result.statement ?? null,
+            consumption: result.consumption ?? [],
+            alert: result === alerting,
+          };
+      const expenseTypeName = result.createdLine
+        ? await this.typeName(userId, result.expenseTypeId)
+        : undefined;
+      blocks.push(buildReply({ ...result, expenseTypeName }, figures, today));
+    }
+
+    // A failed attempt that was then retried successfully is not news.
+    const retries = [...turn.registered];
+    for (const attempt of turn.failed) {
+      const retry = retries.findIndex(
+        (result) =>
+          result.amount === attempt.amount &&
+          sameName(result.lineName, attempt.name),
+      );
+      if (retry >= 0 && !attempt.unknown) {
+        retries.splice(retry, 1);
+        continue;
+      }
+      const what = `${pesos(attempt.amount)} en «${attempt.name}»`;
+      blocks.push(
+        attempt.unknown
+          ? `El registro de ${what} puede haber quedado guardado. Revisa el dashboard antes de enviarlo de nuevo.`
+          : `El intento de registrar ${what} no se guardó.`,
+      );
+    }
+    blocks.push(...turn.notes);
+    if (rest) blocks.push(rest);
+
+    const reply = blocks.join('\n\n');
+    await this.conversation.addMessages(String(userId), [
+      { role: 'user', content: userMessage },
+      { role: 'assistant', content: reply },
+    ]);
+    return reply;
+  }
+
+  // The purchase to hang the warning on, if it is due. One position for the
+  // turn: before the first purchase that was read, after the last.
+  private async alertFor(
+    userId: number,
+    current: Registered[],
+  ): Promise<Registered | undefined> {
+    const read = current.filter((result) => result.cashAfter);
+    const last = read.at(-1);
+    const after = last?.cashAfter;
+    if (!after) return undefined;
+    // With no reading from before, a crossing cannot be told apart from a
+    // month that was already short: only the once-a-day rule applies.
+    const before = read[0].cashBefore ?? after;
+    const alertedToday = await this.conversation.wasAlertedToday(userId);
+    if (!shouldAlert(before, after, alertedToday)) return undefined;
+    await this.conversation.markAlertedToday(userId);
+    return last;
+  }
+
+  // Only a label: the purchase is saved whether or not it can be read.
+  private async typeName(
+    userId: number,
+    typeId: number,
+  ): Promise<string | undefined> {
+    try {
+      const types = (await this.financeApi.getExpenseTypes(userId)) as Array<{
+        id: number;
+        name: string;
+      }>;
+      return types.find((type) => type.id === typeId)?.name;
+    } catch (error) {
+      this.logger.warn(`Could not read the expense types: ${error}`);
+      return undefined;
+    }
   }
 
   // The turn broke after a write. An error here would invite sending the
@@ -157,7 +364,17 @@ export class AgentService {
   private async closeAfterWrite(
     userId: number,
     userMessage: string,
+    turn: Turn,
   ): Promise<string> {
+    // What is known to be saved is said; only the rest is in doubt.
+    if (turn.registered.length > 0) {
+      return this.reportRegistrations(
+        userId,
+        userMessage,
+        turn,
+        'No pude terminar el resto de tu mensaje. Revisa el dashboard antes de repetirlo.',
+      );
+    }
     const reply =
       'No pude terminar la respuesta, pero el cambio pudo haber quedado ' +
       'guardado. Revisa el dashboard antes de enviarlo de nuevo.';
