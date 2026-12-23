@@ -88,16 +88,16 @@ function fakeQuestions() {
 function setup({ cards = CARDS as unknown[] } = {}) {
   const api = {
     resolveUserByChannel: jest.fn(async () => ({ userId: 7 })),
-    getCreditCards: jest.fn(async () => cards),
   };
   const agent = {
     handleMessage: jest.fn(
-      async (_user: number, _text: string, _ask?: () => void) => 'listo',
+      async (_user: number, _text: string, _ask?: (rows: any) => void) =>
+        'listo',
     ),
   };
   const asks = () =>
     agent.handleMessage.mockImplementationOnce(async (_u, _t, ask) => {
-      ask?.();
+      ask?.(cards);
       return '¿De dónde salió?';
     });
   const questions = fakeQuestions();
@@ -108,7 +108,7 @@ function setup({ cards = CARDS as unknown[] } = {}) {
   }));
   const text = (message: string) =>
     ({ message: { text: message }, chat: { id: 5 }, reply }) as any;
-  const tap = (messageId: number, data: string | undefined = 'De la cuenta') =>
+  const tap = (messageId: number, data: string | undefined = 'cuenta') =>
     ({
       callbackQuery: { data, message: { message_id: messageId } },
       chat: { id: 5 },
@@ -145,7 +145,7 @@ describe('TelegramUpdate buttons', () => {
         text: 'VISA BdO ·9876',
         callback_data: 'Con la tarjeta VISA BdO (id 2)',
       },
-      { text: 'De la cuenta', callback_data: 'De la cuenta' },
+      { text: 'De la cuenta', callback_data: 'cuenta' },
     ]);
   });
 
@@ -170,22 +170,14 @@ describe('TelegramUpdate buttons', () => {
     expect(questions.open).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['the cards cannot be read', 'read'],
-    ['the question cannot be kept', 'open'],
-  ])('still asks, once, when %s', async (_why, broken) => {
-    const { update, api, asks, questions, reply, text } = setup();
-    if (broken === 'read') {
-      api.getCreditCards.mockRejectedValue(new Error('down'));
-    } else {
-      questions.open.mockRejectedValue(new Error('down'));
-    }
+  it('still asks, once, when the question cannot be kept', async () => {
+    const { update, asks, questions, reply, text } = setup();
+    questions.open.mockRejectedValue(new Error('down'));
     asks();
     await update.onMessage(text('gasté 80 mil'));
 
     expect(reply).toHaveBeenCalledTimes(1);
     expect(reply.mock.calls[0][0]).toBe('¿De dónde salió?');
-    expect(reply.mock.calls[0][1] === undefined).toBe(broken === 'read');
   });
 
   it('feeds the callback data to the agent as if it were a typed message', async () => {
@@ -251,59 +243,53 @@ describe('TelegramUpdate buttons', () => {
   const STALE =
     'Estos botones ya no están activos. Revisa el dashboard antes de repetir el gasto.';
 
-  const refused = (ctx: any) =>
-    expect(ctx.answerCbQuery).toHaveBeenCalledWith(STALE, { show_alert: true });
+  const refusals = (reply: jest.Mock) =>
+    reply.mock.calls.filter(([message]) => message === STALE).length;
 
   it('runs one tap only, however many times the query arrives', async () => {
-    const { update, agent, tap, askQuestion } = setup();
+    const { update, agent, reply, tap, askQuestion } = setup();
     const id = await askQuestion();
     const [first, second] = [tap(id), tap(id)];
     await Promise.all([update.onCallback(first), update.onCallback(second)]);
     // And once more later, as a re-delivery would.
-    const again = tap(id);
-    await update.onCallback(again);
+    await update.onCallback(tap(id));
 
     expect(agent.handleMessage).toHaveBeenCalledTimes(1);
-    refused(second);
-    refused(again);
+    expect(refusals(reply)).toBe(2);
   });
 
   it('refuses the buttons of a question already answered by typing', async () => {
-    const { update, agent, text, tap, askQuestion } = setup();
+    const { update, agent, reply, text, tap, askQuestion } = setup();
     const id = await askQuestion();
     await update.onMessage(text('con la visa'));
-    const ctx = tap(id);
-    await update.onCallback(ctx);
+    await update.onCallback(tap(id));
 
     expect(agent.handleMessage).toHaveBeenCalledTimes(1);
-    refused(ctx);
+    expect(refusals(reply)).toBe(1);
   });
 
   it('refuses the buttons of an older question', async () => {
-    const { update, agent, tap, askQuestion } = setup();
+    const { update, agent, reply, tap, askQuestion } = setup();
     const older = await askQuestion();
     const newer = await askQuestion();
-    const ctx = tap(older);
-    await update.onCallback(ctx);
+    await update.onCallback(tap(older));
     expect(agent.handleMessage).not.toHaveBeenCalled();
-    refused(ctx);
+    expect(refusals(reply)).toBe(1);
 
     await update.onCallback(tap(newer));
     expect(agent.handleMessage).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a tap it cannot check', async () => {
-    const { update, agent, questions, tap, askQuestion } = setup();
+    const { update, agent, questions, reply, tap, askQuestion } = setup();
     const id = await askQuestion();
     questions.claim.mockRejectedValue(new Error('redis down'));
-    const ctx = tap(id);
-    await update.onCallback(ctx);
+    await update.onCallback(tap(id));
 
     expect(agent.handleMessage).not.toHaveBeenCalled();
-    expect(ctx.answerCbQuery).toHaveBeenCalledWith(
+    expect(reply.mock.calls.at(-1)).toEqual([
       'No pude comprobar estos botones. Escríbeme de dónde salió la plata.',
-      { show_alert: true },
-    );
+    ]);
   });
 
   it('does not handle a message while it cannot retire the buttons', async () => {
@@ -327,11 +313,11 @@ describe('TelegramUpdate buttons', () => {
     });
     const slow = update.onMessage(text('gasté 80 mil'));
     await new Promise(setImmediate);
-    await update.onMessage(text('con la visa'));
+    const next = update.onMessage(text('con la visa'));
     finish();
-    await slow;
+    await Promise.all([slow, next]);
 
-    expect(reply.mock.calls.at(-1)).toEqual(['¿De dónde salió?']);
+    expect(reply.mock.calls[0]).toEqual(['¿De dónde salió?']);
     expect(questions.open).not.toHaveBeenCalled();
   });
 
@@ -344,5 +330,84 @@ describe('TelegramUpdate buttons', () => {
     expect(reply.mock.calls.at(-1)).toEqual([
       'Lo siento, no puedo ayudarte en este momento. No quedó guardado; escríbeme el gasto de nuevo más tarde.',
     ]);
+  });
+});
+
+// Telegraf handles the updates of a batch at once.
+describe('TelegramUpdate turns', () => {
+  const tick = () => new Promise(setImmediate);
+
+  // An agent whose turns take a while, and which records any two that overlap.
+  function slowAgent(agent: { handleMessage: jest.Mock }) {
+    const seen = { running: 0, most: 0 };
+    agent.handleMessage.mockImplementation(async () => {
+      seen.most = Math.max(seen.most, ++seen.running);
+      await tick();
+      seen.running--;
+      return 'listo';
+    });
+    return seen;
+  }
+
+  it('runs a tap and a message of one batch one after the other', async () => {
+    const { update, agent, text, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    const seen = slowAgent(agent);
+
+    await Promise.all([
+      update.onCallback(tap(id)),
+      update.onMessage(text('con la visa')),
+    ]);
+
+    expect(agent.handleMessage.mock.calls.map((call) => call[1])).toEqual([
+      'cuenta',
+      'con la visa',
+    ]);
+    expect(seen.most).toBe(1);
+  });
+
+  it('refuses a tap that would overtake the retiring of its buttons', async () => {
+    const { update, agent, questions, text, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    const close = questions.close.getMockImplementation()!;
+    questions.close.mockImplementationOnce(async (chat: string) => {
+      await tick();
+      return close(chat);
+    });
+
+    await Promise.all([
+      update.onMessage(text('con la visa')),
+      update.onCallback(tap(id)),
+    ]);
+
+    expect(agent.handleMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('acknowledges a tap at once while another turn is running', async () => {
+    const { update, agent, text, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    let finish!: () => void;
+    agent.handleMessage.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      return 'listo';
+    });
+    const slow = update.onMessage(text('cómo voy'));
+    await tick();
+    const ctx = tap(id);
+    const tapped = update.onCallback(ctx);
+    await tick();
+
+    expect(ctx.answerCbQuery).toHaveBeenCalled();
+    finish();
+    await Promise.all([slow, tapped]);
+  });
+
+  it('does not make one chat wait for another', async () => {
+    const { update, agent, text } = setup();
+    agent.handleMessage.mockImplementationOnce(() => new Promise(() => {}));
+    void update.onMessage(text('cómo voy'));
+    await update.onMessage({ ...text('hola'), chat: { id: 6 } });
+
+    expect(agent.handleMessage).toHaveBeenCalledTimes(2);
   });
 });

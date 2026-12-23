@@ -7,6 +7,7 @@ import { agentTools } from './agent.tools';
 import { MonthMarksService } from './month-marks.service';
 import {
   budgetStatus,
+  Card,
   cardReader,
   describeFailure,
   getCardsAndAccounts,
@@ -49,12 +50,12 @@ export class AgentService {
     private readonly marks: MonthMarksService,
   ) {}
 
-  // askPayment is called when the reply asks where the money came from, so
-  // that the channel can offer the choices.
+  // askPayment is called when the reply asks where the money came from, with
+  // the card and account rows the channel can offer.
   async handleMessage(
     userId: number,
     userMessage: string,
-    askPayment?: () => void,
+    askPayment?: (rows: Card[]) => void,
   ): Promise<string> {
     const history = await this.conversation.getHistory(String(userId));
     const messages: Anthropic.MessageParam[] = [
@@ -65,7 +66,8 @@ export class AgentService {
     // Whether something was, or may have been, saved in this message, and the
     // write tools whose outcome is unknown: those are not run again.
     let wrote = false;
-    let asking = false;
+    // The rows to offer, once the model says it is asking for the payment.
+    let offer: Card[] | undefined;
     const unconfirmed = new Set<string>();
 
     const listCards = cardReader(this.financeApi, userId);
@@ -101,7 +103,7 @@ export class AgentService {
           { role: 'assistant', content: response.content },
         ]);
         // Never after a write: a button would invite saving it again.
-        if (asking && !wrote) askPayment?.();
+        if (offer && !wrote) askPayment?.(offer);
         return reply;
       }
 
@@ -127,7 +129,8 @@ export class AgentService {
           (block.input as ToolArgs).askingPayment === true &&
           !error
         ) {
-          asking = true;
+          // Already read by that call: this is the same answer.
+          offer = await listCards();
         }
         if (outcome === 'unknown') unconfirmed.add(block.name);
         if (

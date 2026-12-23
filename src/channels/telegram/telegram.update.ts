@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Ctx, Hears, On, Sender, Start, Update } from 'nestjs-telegraf';
 import { AgentService } from 'src/agent/agent.service';
+import type { Card } from 'src/agent/tool-handlers';
 import { FinanceApiService } from 'src/finance-api/finance-api.service';
 import { MessageChannel } from 'src/events/sms-received.event';
 import { Context } from 'telegraf';
@@ -16,9 +17,12 @@ const UNCHECKED =
 export class TelegramUpdate {
   private readonly logger = new Logger(TelegramUpdate.name);
 
-  // How many messages and taps each chat has sent: a question that a newer
-  // one overtook gets no buttons.
-  private readonly turns = new Map<string, number>();
+  // The last turn queued in each chat.
+  private readonly queues = new Map<string, Promise<unknown>>();
+
+  // How many messages each chat has typed: a question that a newer one
+  // overtook gets no buttons.
+  private readonly typed = new Map<string, number>();
 
   constructor(
     private readonly agent: AgentService,
@@ -47,13 +51,19 @@ export class TelegramUpdate {
 
     if (!text || !chatId) return;
 
-    await this.respond(ctx, chatId, text, {
-      // The typed message may answer the open question: its buttons stop
-      // working before anything else happens.
-      before: () => this.questions.close(chatId),
-      failed:
-        'Lo siento, no puedo ayudarte en este momento. Tu mensaje no quedó guardado; intenta más tarde.',
-    });
+    const turn = (this.typed.get(chatId) ?? 0) + 1;
+    this.typed.set(chatId, turn);
+
+    await this.inTurn(chatId, () =>
+      this.respond(ctx, chatId, text, {
+        // The typed message may answer the open question: its buttons stop
+        // working before anything else happens.
+        before: () => this.questions.close(chatId),
+        failed:
+          'Lo siento, no puedo ayudarte en este momento. Tu mensaje no quedó guardado; intenta más tarde.',
+        overtaken: () => this.typed.get(chatId) !== turn,
+      }),
+    );
   }
 
   // A tapped button is handled as if the owner had typed what it carries.
@@ -66,46 +76,63 @@ export class TelegramUpdate {
     const messageId = query?.message?.message_id;
     const chatId = String(ctx.chat?.id ?? '');
 
-    if (!text || !chatId || messageId === undefined) {
-      await this.answerTap(ctx);
-      return;
-    }
+    // At once, and not in turn: Telegram gives a query little time.
+    const answered = this.answerTap(ctx);
+    if (!text || !chatId || messageId === undefined) return answered;
 
-    let claimed: boolean;
-    try {
-      claimed = await this.questions.claim(chatId, messageId);
-    } catch (error) {
-      this.logger.error('Failed to check a tap', (error as Error).message);
-      await this.answerTap(ctx, UNCHECKED);
-      return;
-    }
-    if (!claimed) {
-      await this.answerTap(ctx, STALE);
-      return;
-    }
+    await this.inTurn(chatId, async () => {
+      await answered;
 
-    // Before the slow part: Telegram gives a query little time.
-    await this.answerTap(ctx);
-    try {
-      await ctx.editMessageReplyMarkup(undefined);
-    } catch (error) {
-      // They are spent either way.
-      this.logger.warn(`Failed to remove buttons: ${error}`);
-    }
+      let claimed: boolean;
+      try {
+        claimed = await this.questions.claim(chatId, messageId);
+      } catch (error) {
+        this.logger.error('Failed to check a tap', (error as Error).message);
+        return this.send(ctx, UNCHECKED);
+      }
+      if (!claimed) return this.send(ctx, STALE);
 
-    // The buttons are not given back on failure: a tap is never run twice.
-    await this.respond(ctx, chatId, text, {
-      failed:
-        'Lo siento, no puedo ayudarte en este momento. No quedó guardado; escríbeme el gasto de nuevo más tarde.',
+      try {
+        await ctx.editMessageReplyMarkup(undefined);
+      } catch (error) {
+        // They are spent either way.
+        this.logger.warn(`Failed to remove buttons: ${error}`);
+      }
+
+      // The buttons are not given back on failure: a tap is never run twice.
+      await this.respond(ctx, chatId, text, {
+        failed:
+          'Lo siento, no puedo ayudarte en este momento. No quedó guardado; escríbeme el gasto de nuevo más tarde.',
+      });
     });
   }
 
-  // Stops the button's spinner, and says why when nothing will happen.
-  private async answerTap(ctx: Context, alert?: string): Promise<void> {
+  // One turn at a time in each chat. Telegraf handles the updates of a batch
+  // at once, and two turns over the same history could both save a purchase.
+  // A turn that outlives the handler timeout still holds its place.
+  private inTurn(chatId: string, task: () => Promise<void>): Promise<void> {
+    const result = (this.queues.get(chatId) ?? Promise.resolve()).then(task);
+    const tail: Promise<unknown> = result
+      .catch(() => undefined)
+      .then(() => {
+        if (this.queues.get(chatId) === tail) this.queues.delete(chatId);
+      });
+    this.queues.set(chatId, tail);
+    return result;
+  }
+
+  private async send(ctx: Context, message: string): Promise<void> {
     try {
-      await (alert
-        ? ctx.answerCbQuery(alert, { show_alert: true })
-        : ctx.answerCbQuery());
+      await ctx.reply(message);
+    } catch (error) {
+      this.logger.error('Failed to send a refusal', (error as Error).message);
+    }
+  }
+
+  // Stops the button's spinner.
+  private async answerTap(ctx: Context): Promise<void> {
+    try {
+      await ctx.answerCbQuery();
     } catch (error) {
       this.logger.warn(`Failed to answer a tap: ${error}`);
     }
@@ -115,24 +142,23 @@ export class TelegramUpdate {
     ctx: Context,
     chatId: string,
     text: string,
-    { before, failed }: { before?: () => Promise<void>; failed: string },
+    {
+      before,
+      failed,
+      overtaken,
+    }: {
+      before?: () => Promise<void>;
+      failed: string;
+      overtaken?: () => boolean;
+    },
   ): Promise<void> {
-    const turn = (this.turns.get(chatId) ?? 0) + 1;
-    this.turns.set(chatId, turn);
-
     // Sent apart from the handling: a reply that fails to arrive says nothing
     // about what was saved, and telling the owner otherwise would have him send
     // the expense again.
-    const { reply, userId, asking } = await this.answer(
-      chatId,
-      text,
-      before,
-      failed,
-    );
-    const keyboard =
-      asking && userId ? await this.keyboardFor(userId) : undefined;
+    const { reply, offer } = await this.answer(chatId, text, before, failed);
+    const keyboard = offer && paymentKeyboard(offer);
     try {
-      if (keyboard && this.turns.get(chatId) === turn) {
+      if (keyboard && !overtaken?.()) {
         const sent = await ctx.reply(reply, { reply_markup: keyboard });
         await this.openQuestion(chatId, sent.message_id);
       } else {
@@ -141,17 +167,6 @@ export class TelegramUpdate {
     } catch (error) {
       this.logger.error('Failed to send reply', (error as Error).message);
       await this.sendNotice(ctx);
-    }
-  }
-
-  // Without buttons the question still stands, and can be answered by typing.
-  private async keyboardFor(userId: number) {
-    try {
-      const cards = await this.financeApi.getCreditCards(userId);
-      return paymentKeyboard(cards as Parameters<typeof paymentKeyboard>[0]);
-    } catch (error) {
-      this.logger.error('Failed to build buttons', (error as Error).message);
-      return undefined;
     }
   }
 
@@ -181,7 +196,7 @@ export class TelegramUpdate {
     text: string,
     before: (() => Promise<void>) | undefined,
     failed: string,
-  ): Promise<{ reply: string; userId?: number; asking?: boolean }> {
+  ): Promise<{ reply: string; offer?: Card[] }> {
     try {
       await before?.();
       const { userId } = await this.financeApi.resolveUserByChannel(
@@ -196,11 +211,11 @@ export class TelegramUpdate {
         };
       }
 
-      let asking = false;
-      const reply = await this.agent.handleMessage(userId, text, () => {
-        asking = true;
+      let offer: Card[] | undefined;
+      const reply = await this.agent.handleMessage(userId, text, (rows) => {
+        offer = rows;
       });
-      return { reply, userId, asking };
+      return { reply, offer };
     } catch (error) {
       this.logger.error('Error handling message', (error as Error).message);
       return { reply: failed };

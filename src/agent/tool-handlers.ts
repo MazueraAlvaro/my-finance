@@ -26,7 +26,7 @@ export type ToolArgs = Record<string, unknown>;
 
 export const WRITE_TOOLS = ['register_expense', 'mark_expense_paid'];
 
-interface Card {
+export interface Card {
   id: number;
   name: string;
   bank: string;

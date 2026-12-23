@@ -11,12 +11,17 @@ interface CardRow {
 // Telegram's limit on callback_data, in bytes.
 const MAX_DATA_BYTES = 64;
 
-const ACCOUNT = 'De la cuenta';
+const ACCOUNT_LABEL = 'De la cuenta';
+// The value register_expense takes for the account, so that nothing has to
+// translate the tap.
+const ACCOUNT_DATA = 'cuenta';
 
 function cardData({ id, name }: CardRow): string {
   const chars = Array.from(name);
   const data = () => `Con la tarjeta ${chars.join('')} (id ${id})`;
-  while (Buffer.byteLength(data()) > MAX_DATA_BYTES) chars.pop();
+  while (chars.length > 0 && Buffer.byteLength(data()) > MAX_DATA_BYTES) {
+    chars.pop();
+  }
   return data();
 }
 
@@ -36,7 +41,7 @@ export function paymentKeyboard(rows: CardRow[]) {
           callback_data: cardData(card),
         },
       ]),
-      [{ text: ACCOUNT, callback_data: ACCOUNT }],
+      [{ text: ACCOUNT_LABEL, callback_data: ACCOUNT_DATA }],
     ],
   };
 }

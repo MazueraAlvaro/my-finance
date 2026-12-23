@@ -641,8 +641,12 @@ describe('asking where the money came from', () => {
     return offer;
   };
 
-  it('tells the channel to offer the choices', async () => {
-    expect(await run([ask])).toHaveBeenCalledTimes(1);
+  it('hands the channel the rows it read, without reading them again', async () => {
+    const api = fakeApi();
+    const offer = await run([ask], api);
+
+    expect(offer.mock.calls).toEqual([[CARDS]]);
+    expect(api.getCreditCards).toHaveBeenCalledTimes(1);
   });
 
   it('says nothing when the cards were read for something else', async () => {

@@ -1,37 +1,41 @@
-/* eslint-disable @typescript-eslint/require-await */
+// The jest mock factory and the reach into the client are untyped.
+/* eslint-disable @typescript-eslint/no-unsafe-return */
 import { PaymentQuestions } from './payment-question.store';
 
-const redis = {
-  set: jest.fn(async () => 'OK'),
-  del: jest.fn(async () => 1),
-  eval: jest.fn(async () => 1),
-  disconnect: jest.fn(),
-};
-jest.mock('ioredis', () => jest.fn(() => redis));
+// An in-memory Redis that runs the Lua script itself.
+jest.mock('ioredis', () => jest.requireActual('ioredis-mock'));
 
 describe('PaymentQuestions', () => {
   const questions = new PaymentQuestions({ get: () => undefined } as any);
-  const KEY = 'telegram:question:v1:5';
+  const redis = (questions as any).redis;
+
+  beforeEach(() => redis.flushall());
 
   it('keeps one question per chat, as long as the history lasts', async () => {
     await questions.open('5', 101);
-    expect(redis.set).toHaveBeenCalledWith(KEY, '101', 'EX', 3600);
+    await questions.open('5', 102);
+
+    expect(await redis.ttl('telegram:question:v1:5')).toBe(3600);
+    await expect(questions.claim('5', 101)).resolves.toBe(false);
+    await expect(questions.claim('5', 102)).resolves.toBe(true);
   });
 
-  it('claims a question by comparing and deleting in one step', async () => {
-    await expect(questions.claim('5', 101)).resolves.toBe(true);
-    expect(redis.eval).toHaveBeenCalledWith(
-      expect.stringMatching(/get.*ARGV\[1\][\s\S]*del/),
-      1,
-      KEY,
-      '101',
-    );
-    redis.eval.mockResolvedValueOnce(0);
+  it('gives a question to exactly one of two concurrent taps', async () => {
+    await questions.open('5', 101);
+
+    const claims = await Promise.all([
+      questions.claim('5', 101),
+      questions.claim('5', 101),
+    ]);
+
+    expect(claims.sort()).toEqual([false, true]);
     await expect(questions.claim('5', 101)).resolves.toBe(false);
   });
 
   it('retires whatever question is open', async () => {
+    await questions.open('5', 101);
     await questions.close('5');
-    expect(redis.del).toHaveBeenCalledWith(KEY);
+
+    await expect(questions.claim('5', 101)).resolves.toBe(false);
   });
 });

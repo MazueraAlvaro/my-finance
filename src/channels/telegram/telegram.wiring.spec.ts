@@ -68,7 +68,7 @@ describe('Telegram wiring', () => {
       id: 'q',
       from,
       chat_instance: 'c',
-      data: 'De la cuenta',
+      data: 'cuenta',
       message: { message_id: 9, date: 1, chat, text: '?' },
     },
   };
@@ -78,7 +78,7 @@ describe('Telegram wiring', () => {
 
     expect(agent.handleMessage).toHaveBeenCalledWith(
       7,
-      'De la cuenta',
+      'cuenta',
       expect.any(Function),
     );
     expect(callApi).toHaveBeenCalledWith('answerCallbackQuery', {
