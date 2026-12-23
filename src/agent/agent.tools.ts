@@ -80,6 +80,16 @@ export const agentTools: Anthropic.Tool[] = [
     name: 'get_cards_and_accounts',
     description:
       'Las tarjetas de crédito, las cuentas y los tipos de gasto. Úsala para saber el id de paidWith y el de expenseTypeId, y para ofrecer las opciones de pago.',
-    input_schema: { type: 'object', properties: {}, required: [] },
+    input_schema: {
+      type: 'object',
+      properties: {
+        askingPayment: {
+          type: 'boolean',
+          description:
+            'true cuando vas a preguntarle al usuario de dónde salió la plata: el chat le muestra un botón por tarjeta y uno de la cuenta, así que no hace falta que las enumeres. Pregunta por un solo gasto a la vez.',
+        },
+      },
+      required: [],
+    },
   },
 ];

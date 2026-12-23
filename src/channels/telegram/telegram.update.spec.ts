@@ -1,6 +1,6 @@
 // The fakes are async like what they stand for, with nothing to await, and
 // loosely typed: only what is asserted is declared.
-/* eslint-disable @typescript-eslint/require-await */
+/* eslint-disable @typescript-eslint/require-await, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unused-vars */
 import { TelegramUpdate } from './telegram.update';
 
 describe('TelegramUpdate', () => {
@@ -8,7 +8,12 @@ describe('TelegramUpdate', () => {
     const api = {
       resolveUserByChannel: jest.fn(async () => ({ userId: 1 })),
     };
-    const update = new TelegramUpdate({ handleMessage } as any, api as any);
+    const questions = { open: jest.fn(), claim: jest.fn(), close: jest.fn() };
+    const update = new TelegramUpdate(
+      { handleMessage } as any,
+      api as any,
+      questions as any,
+    );
     const ctx = {
       message: { text: 'gasté 80 mil' },
       chat: { id: 5 },
@@ -57,5 +62,287 @@ describe('TelegramUpdate', () => {
     await expect(update.onMessage(ctx as any)).resolves.toBeUndefined();
 
     expect(ctx.reply.mock.calls).toEqual([['Listo'], [fallback]]);
+  });
+});
+
+const CARDS = [
+  { id: 1, name: 'VISA Bancolombia', lastDigits: '1234', isAccount: false },
+  { id: 2, name: 'VISA BdO', lastDigits: '9876', isAccount: false },
+  { id: 4, name: 'Ahorros Bancolombia', closingDay: 30, isAccount: true },
+];
+
+// Keeps the one open question per chat, as the Redis store does.
+function fakeQuestions() {
+  const open = new Map<string, number>();
+  return {
+    open: jest.fn(async (chat: string, id: number) => void open.set(chat, id)),
+    claim: jest.fn(async (chat: string, id: number) => {
+      if (open.get(chat) !== id) return false;
+      return open.delete(chat);
+    }),
+    close: jest.fn(async (chat: string) => void open.delete(chat)),
+  };
+}
+
+// An agent that asks where the money came from when the test says so.
+function setup({ cards = CARDS as unknown[] } = {}) {
+  const api = {
+    resolveUserByChannel: jest.fn(async () => ({ userId: 7 })),
+    getCreditCards: jest.fn(async () => cards),
+  };
+  const agent = {
+    handleMessage: jest.fn(
+      async (_user: number, _text: string, _ask?: () => void) => 'listo',
+    ),
+  };
+  const asks = () =>
+    agent.handleMessage.mockImplementationOnce(async (_u, _t, ask) => {
+      ask?.();
+      return '¿De dónde salió?';
+    });
+  const questions = fakeQuestions();
+  const update = new TelegramUpdate(agent as any, api as any, questions as any);
+  let sent = 100;
+  const reply = jest.fn(async (_text: string, _extra?: any) => ({
+    message_id: ++sent,
+  }));
+  const text = (message: string) =>
+    ({ message: { text: message }, chat: { id: 5 }, reply }) as any;
+  const tap = (messageId: number, data: string | undefined = 'De la cuenta') =>
+    ({
+      callbackQuery: { data, message: { message_id: messageId } },
+      chat: { id: 5 },
+      reply,
+      answerCbQuery: jest.fn(async () => true),
+      editMessageReplyMarkup: jest.fn(async () => true),
+    }) as any;
+  // The owner says a purchase and gets the keyboard, as message `sent`.
+  const askQuestion = async () => {
+    asks();
+    await update.onMessage(text('gasté 80 mil'));
+    agent.handleMessage.mockClear();
+    return sent;
+  };
+  return { update, api, agent, asks, questions, reply, text, tap, askQuestion };
+}
+
+const buttons = (extra: any) =>
+  (extra.reply_markup.inline_keyboard as any[][]).map((row) => row[0]);
+
+describe('TelegramUpdate buttons', () => {
+  it('offers one button per card and one for the account', async () => {
+    const { reply, askQuestion } = setup();
+    await askQuestion();
+
+    const [question, extra] = reply.mock.calls[0];
+    expect(question).toBe('¿De dónde salió?');
+    expect(buttons(extra)).toEqual([
+      {
+        text: 'VISA Bancolombia ·1234',
+        callback_data: 'Con la tarjeta VISA Bancolombia (id 1)',
+      },
+      {
+        text: 'VISA BdO ·9876',
+        callback_data: 'Con la tarjeta VISA BdO (id 2)',
+      },
+      { text: 'De la cuenta', callback_data: 'De la cuenta' },
+    ]);
+  });
+
+  it('keeps every button within the 64 bytes Telegram allows', async () => {
+    const name = 'Mastercard Ñandú Platinum Información '.repeat(3);
+    const { reply, askQuestion } = setup({
+      cards: [{ id: 123456, name, lastDigits: '1', isAccount: false }],
+    });
+    await askQuestion();
+
+    const [card] = buttons(reply.mock.calls[0][1]);
+    expect(Buffer.byteLength(card.callback_data)).toBeLessThanOrEqual(64);
+    expect(card.callback_data).toMatch(/^Con la tarjeta .* \(id 123456\)$/);
+    expect(card.callback_data).not.toContain('\uFFFD');
+  });
+
+  it('sends a plain reply when the agent did not ask', async () => {
+    const { update, reply, text, questions } = setup();
+    await update.onMessage(text('cómo voy'));
+
+    expect(reply.mock.calls).toEqual([['listo']]);
+    expect(questions.open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the cards cannot be read', 'read'],
+    ['the question cannot be kept', 'open'],
+  ])('still asks, once, when %s', async (_why, broken) => {
+    const { update, api, asks, questions, reply, text } = setup();
+    if (broken === 'read') {
+      api.getCreditCards.mockRejectedValue(new Error('down'));
+    } else {
+      questions.open.mockRejectedValue(new Error('down'));
+    }
+    asks();
+    await update.onMessage(text('gasté 80 mil'));
+
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(reply.mock.calls[0][0]).toBe('¿De dónde salió?');
+    expect(reply.mock.calls[0][1] === undefined).toBe(broken === 'read');
+  });
+
+  it('feeds the callback data to the agent as if it were a typed message', async () => {
+    const { update, agent, reply, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    await update.onCallback(tap(id, 'Con la tarjeta VISA BdO (id 2)'));
+
+    expect(agent.handleMessage).toHaveBeenCalledWith(
+      7,
+      'Con la tarjeta VISA BdO (id 2)',
+      expect.any(Function),
+    );
+    expect(reply.mock.calls.at(-1)).toEqual(['listo']);
+  });
+
+  it('answers the callback query so Telegram stops showing the spinner', async () => {
+    const { update, agent, tap, askQuestion } = setup();
+    const ctx = tap(await askQuestion());
+    await update.onCallback(ctx);
+
+    expect(ctx.answerCbQuery).toHaveBeenCalledWith();
+    // Before the slow part: Telegram gives a query little time.
+    expect(ctx.answerCbQuery.mock.invocationCallOrder[0]).toBeLessThan(
+      agent.handleMessage.mock.invocationCallOrder[0],
+    );
+    expect(ctx.editMessageReplyMarkup).toHaveBeenCalledWith(undefined);
+  });
+
+  it('goes on when Telegram refuses the answer or the edit', async () => {
+    const { update, agent, tap, askQuestion } = setup();
+    const ctx = tap(await askQuestion());
+    ctx.answerCbQuery.mockRejectedValue(new Error('query is too old'));
+    ctx.editMessageReplyMarkup.mockRejectedValue(new Error('nope'));
+    await update.onCallback(ctx);
+
+    expect(agent.handleMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a callback with no data', async () => {
+    const { update, agent, reply, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    const ctx = tap(id);
+    delete ctx.callbackQuery.data;
+    reply.mockClear();
+    await update.onCallback(ctx);
+
+    expect(ctx.answerCbQuery).toHaveBeenCalled();
+    expect(agent.handleMessage).not.toHaveBeenCalled();
+    expect(reply).not.toHaveBeenCalled();
+  });
+
+  it('still resolves the user by chatId before calling the agent', async () => {
+    const { update, api, agent, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    api.resolveUserByChannel.mockClear();
+    api.resolveUserByChannel.mockResolvedValue({ userId: null } as any);
+    await update.onCallback(tap(id));
+
+    expect(api.resolveUserByChannel).toHaveBeenCalledWith('TELEGRAM', '5');
+    expect(agent.handleMessage).not.toHaveBeenCalled();
+  });
+
+  const STALE =
+    'Estos botones ya no están activos. Revisa el dashboard antes de repetir el gasto.';
+
+  const refused = (ctx: any) =>
+    expect(ctx.answerCbQuery).toHaveBeenCalledWith(STALE, { show_alert: true });
+
+  it('runs one tap only, however many times the query arrives', async () => {
+    const { update, agent, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    const [first, second] = [tap(id), tap(id)];
+    await Promise.all([update.onCallback(first), update.onCallback(second)]);
+    // And once more later, as a re-delivery would.
+    const again = tap(id);
+    await update.onCallback(again);
+
+    expect(agent.handleMessage).toHaveBeenCalledTimes(1);
+    refused(second);
+    refused(again);
+  });
+
+  it('refuses the buttons of a question already answered by typing', async () => {
+    const { update, agent, text, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    await update.onMessage(text('con la visa'));
+    const ctx = tap(id);
+    await update.onCallback(ctx);
+
+    expect(agent.handleMessage).toHaveBeenCalledTimes(1);
+    refused(ctx);
+  });
+
+  it('refuses the buttons of an older question', async () => {
+    const { update, agent, tap, askQuestion } = setup();
+    const older = await askQuestion();
+    const newer = await askQuestion();
+    const ctx = tap(older);
+    await update.onCallback(ctx);
+    expect(agent.handleMessage).not.toHaveBeenCalled();
+    refused(ctx);
+
+    await update.onCallback(tap(newer));
+    expect(agent.handleMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a tap it cannot check', async () => {
+    const { update, agent, questions, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    questions.claim.mockRejectedValue(new Error('redis down'));
+    const ctx = tap(id);
+    await update.onCallback(ctx);
+
+    expect(agent.handleMessage).not.toHaveBeenCalled();
+    expect(ctx.answerCbQuery).toHaveBeenCalledWith(
+      'No pude comprobar estos botones. Escríbeme de dónde salió la plata.',
+      { show_alert: true },
+    );
+  });
+
+  it('does not handle a message while it cannot retire the buttons', async () => {
+    const { update, agent, questions, reply, text } = setup();
+    questions.close.mockRejectedValue(new Error('redis down'));
+    await update.onMessage(text('gasté 80 mil'));
+
+    expect(agent.handleMessage).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledWith(
+      expect.stringContaining('no quedó guardado'),
+    );
+  });
+
+  it('offers no buttons for a question a newer message overtook', async () => {
+    const { update, agent, reply, text, questions } = setup();
+    let finish!: () => void;
+    agent.handleMessage.mockImplementationOnce(async (_u, _t, ask) => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      ask?.();
+      return '¿De dónde salió?';
+    });
+    const slow = update.onMessage(text('gasté 80 mil'));
+    await new Promise(setImmediate);
+    await update.onMessage(text('con la visa'));
+    finish();
+    await slow;
+
+    expect(reply.mock.calls.at(-1)).toEqual(['¿De dónde salió?']);
+    expect(questions.open).not.toHaveBeenCalled();
+  });
+
+  it('asks to write the expense again when a tap fails before saving', async () => {
+    const { update, agent, reply, tap, askQuestion } = setup();
+    const id = await askQuestion();
+    agent.handleMessage.mockRejectedValueOnce(new Error('LLM down'));
+    await update.onCallback(tap(id));
+
+    expect(reply.mock.calls.at(-1)).toEqual([
+      'Lo siento, no puedo ayudarte en este momento. No quedó guardado; escríbeme el gasto de nuevo más tarde.',
+    ]);
   });
 });

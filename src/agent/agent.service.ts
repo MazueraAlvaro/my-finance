@@ -49,7 +49,13 @@ export class AgentService {
     private readonly marks: MonthMarksService,
   ) {}
 
-  async handleMessage(userId: number, userMessage: string): Promise<string> {
+  // askPayment is called when the reply asks where the money came from, so
+  // that the channel can offer the choices.
+  async handleMessage(
+    userId: number,
+    userMessage: string,
+    askPayment?: () => void,
+  ): Promise<string> {
     const history = await this.conversation.getHistory(String(userId));
     const messages: Anthropic.MessageParam[] = [
       ...history,
@@ -59,6 +65,7 @@ export class AgentService {
     // Whether something was, or may have been, saved in this message, and the
     // write tools whose outcome is unknown: those are not run again.
     let wrote = false;
+    let asking = false;
     const unconfirmed = new Set<string>();
 
     const listCards = cardReader(this.financeApi, userId);
@@ -93,6 +100,8 @@ export class AgentService {
           { role: 'user', content: userMessage },
           { role: 'assistant', content: response.content },
         ]);
+        // Never after a write: a button would invite saving it again.
+        if (asking && !wrote) askPayment?.();
         return reply;
       }
 
@@ -109,7 +118,17 @@ export class AgentService {
                 'saved. Tell the user to check the dashboard first.',
             }
           : await this.executeTool(userId, block, listCards);
-        const { outcome } = result as { outcome?: string };
+        const { outcome, error } = result as {
+          outcome?: string;
+          error?: string;
+        };
+        if (
+          block.name === 'get_cards_and_accounts' &&
+          (block.input as ToolArgs).askingPayment === true &&
+          !error
+        ) {
+          asking = true;
+        }
         if (outcome === 'unknown') unconfirmed.add(block.name);
         if (
           WRITE_TOOLS.includes(block.name) &&

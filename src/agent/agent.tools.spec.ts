@@ -624,3 +624,55 @@ describe('executeTool', () => {
     },
   );
 });
+
+describe('asking where the money came from', () => {
+  const ask = [
+    toolUse('get_cards_and_accounts', { askingPayment: true }, 'ask'),
+  ];
+
+  const run = async (
+    turns: ReturnType<typeof toolUse>[][],
+    api = fakeApi(),
+    options = {},
+  ) => {
+    const { agent } = makeAgent(api, turns, options);
+    const offer = jest.fn();
+    await agent.handleMessage(1, 'gasté 80 mil', offer);
+    return offer;
+  };
+
+  it('tells the channel to offer the choices', async () => {
+    expect(await run([ask])).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing when the cards were read for something else', async () => {
+    const offer = await run([[toolUse('get_cards_and_accounts', {})]]);
+    expect(offer).not.toHaveBeenCalled();
+  });
+
+  it('offers nothing once something was saved', async () => {
+    const offer = await run([
+      ask,
+      [toolUse('register_expense', purchase({ paidWith: 'cuenta' }))],
+    ]);
+    expect(offer).not.toHaveBeenCalled();
+  });
+
+  it('offers nothing when the cards could not be read', async () => {
+    const api = fakeApi();
+    api.getCreditCards.mockRejectedValue(netError('ECONNABORTED', 'get'));
+    expect(await run([ask], api)).not.toHaveBeenCalled();
+  });
+
+  it('offers nothing when the answer never arrives', async () => {
+    const { agent } = makeAgent(fakeApi(), [ask], { failAfter: true });
+    const offer = jest.fn();
+    await expect(agent.handleMessage(1, 'x', offer)).rejects.toThrow();
+    expect(offer).not.toHaveBeenCalled();
+  });
+
+  it('offers askingPayment in the tool schema', () => {
+    const tool = agentTools.find((t) => t.name === 'get_cards_and_accounts')!;
+    expect(tool.input_schema.properties).toHaveProperty('askingPayment');
+  });
+});

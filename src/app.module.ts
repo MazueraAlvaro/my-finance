@@ -3,6 +3,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { TelegramModule } from './channels/telegram/telegram.module';
 import { TelegrafModule } from 'nestjs-telegraf';
+import { telegrafOptions } from './channels/telegram/polling';
 import { sessionMiddleware } from './middleware/session.middleware';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 
@@ -13,8 +14,8 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
     }),
     TelegrafModule.forRootAsync({
       useFactory: (configService: ConfigService) => ({
+        ...telegrafOptions(configService),
         botName: 'Mis Finanzas',
-        token: configService.get('TELEGRAM_BOT_TOKEN') || '',
         include: [TelegramModule],
         middlewares: [sessionMiddleware],
       }),
