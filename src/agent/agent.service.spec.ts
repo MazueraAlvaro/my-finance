@@ -31,7 +31,10 @@ const purchase = (over: Record<string, unknown> = {}) =>
   });
 
 // A month with `received` in and whatever the bot writes paid out of it.
-function setup(script: unknown[], { received = 100000, alerted = false } = {}) {
+function setup(
+  script: unknown[],
+  { received = 100000, alerted = false, free = 1720000, planTold = false } = {},
+) {
   const lines: any[] = [];
   const rows: any[] = [];
   const api = {
@@ -66,7 +69,7 @@ function setup(script: unknown[], { received = 100000, alerted = false } = {}) {
     ),
     updateExpense: jest.fn(async () => ({})),
     getBudgetMonth: jest.fn(async () => ({
-      freeAmount: 1720000,
+      freeAmount: free,
       cardPayments: [],
     })),
   };
@@ -78,6 +81,8 @@ function setup(script: unknown[], { received = 100000, alerted = false } = {}) {
     }),
     wasAlertedToday: jest.fn(async () => alerted),
     markAlertedToday: jest.fn(async () => undefined),
+    wasPlanShortTold: jest.fn(async () => planTold),
+    markPlanShortTold: jest.fn(async () => undefined),
   };
   const llm = {
     chat: jest.fn(async () => {
@@ -138,14 +143,14 @@ describe('the system prompt', () => {
 });
 
 describe('the reply to a registration', () => {
-  it('is composed by the code, not taken from the model', async () => {
-    const { agent, stored } = setup([purchase(), say('¡Anotado en febrero!')]);
+  it('states the figures itself, ahead of anything the model says', async () => {
+    const { agent, stored } = setup([purchase(), say('¿Algo más?')]);
 
     const reply = await agent.handleMessage(7, 'gasté 80 mil');
 
     expect(reply).toBe(
       `${LINE}\nEs una línea nueva, de tipo Alimentación.\n` +
-        'Te quedan $1.720.000 libres este mes.',
+        'Te quedan $1.720.000 libres este mes.\n\n¿Algo más?',
     );
     expect(stored).toEqual([
       { role: 'user', content: 'gasté 80 mil' },
@@ -164,16 +169,16 @@ describe('the reply to a registration', () => {
     );
   });
 
-  it('keeps only the question the model still has', async () => {
-    const { agent } = setup([
-      purchase(),
-      say('Anotado en febrero. ¿Y el taxi, con qué lo pagaste?'),
-    ]);
+  // An answer to something else in the message, with no question mark.
+  it('sends the model text too, after the composed figures', async () => {
+    const answer = 'Te falta pagar el arriendo y la luz.';
+    const { agent, stored } = setup([purchase(), say(answer)]);
 
-    const reply = await agent.handleMessage(7, '80 mercado y 20 taxi');
+    const reply = await agent.handleMessage(7, '80 mercado, ¿qué me falta?');
 
-    expect(reply).toContain('\n\n¿Y el taxi, con qué lo pagaste?');
-    expect(reply).not.toContain('febrero');
+    expect(reply.startsWith(LINE)).toBe(true);
+    expect(reply.endsWith(`\n\n${answer}`)).toBe(true);
+    expect(stored[1]).toEqual({ role: 'assistant', content: reply });
   });
 
   it('says so when another expense of the message was not saved', async () => {
@@ -188,7 +193,6 @@ describe('the reply to a registration', () => {
     expect(reply).toContain(
       'El intento de registrar $20.000 en «Taxi» no se guardó.',
     );
-    expect(reply).not.toContain('Listo los dos');
   });
 
   it('says when another expense may or may not have been saved', async () => {
@@ -213,19 +217,6 @@ describe('the reply to a registration', () => {
     expect(reply).toContain(
       'El registro de $20.000 en «Taxi» puede haber quedado guardado.',
     );
-  });
-
-  it('sends the owner to ask again how the month goes', async () => {
-    const { agent } = setup([
-      purchase(),
-      call('budget_status', {}),
-      say('Vas bien, te sobra un millón.'),
-    ]);
-
-    const reply = await agent.handleMessage(7, 'gasté 80, ¿cómo voy?');
-
-    expect(reply).toContain('Para ver cómo va el mes, pregúntamelo aparte.');
-    expect(reply).not.toContain('millón');
   });
 
   it('says nothing of a failed attempt that was then retried', async () => {
@@ -325,5 +316,118 @@ describe('the cash warning', () => {
     await expect(agent.handleMessage(7, 'ayer 80')).resolves.not.toContain(
       '⚠️',
     );
+  });
+});
+
+describe('the month as planned does not close', () => {
+  const NOTICE =
+    'Ojo: como está planeado, este mes no cierra: lo que sale supera a lo que entra en $651.254.';
+  const short = { free: -651254 };
+  const count = (reply: string) => reply.split('no cierra').length - 1;
+  const december = { year: 2026, month: 12 };
+
+  it('is said with the registration that first finds it, and marked', async () => {
+    const { agent, conversation } = setup([purchase(), say('')], short);
+
+    const reply = await agent.handleMessage(7, 'gasté 80 mil');
+
+    expect(reply).toContain(NOTICE);
+    expect(conversation.markPlanShortTold).toHaveBeenCalledWith(7, december);
+  });
+
+  it('is not said again on a later registration', async () => {
+    const { agent, conversation } = setup([purchase(), say('')], {
+      ...short,
+      planTold: true,
+    });
+
+    const reply = await agent.handleMessage(7, 'gasté 80 mil');
+
+    expect(reply).not.toContain('no cierra');
+    expect(conversation.markPlanShortTold).not.toHaveBeenCalled();
+  });
+
+  it('is said once for two purchases in one message', async () => {
+    const { agent } = setup(
+      [purchase(), purchase({ name: 'Taxi', amount: 20000 }), say('')],
+      short,
+    );
+
+    expect(count(await agent.handleMessage(7, '80 y 20'))).toBe(1);
+  });
+
+  it('is not said while the month closes, or about a month that is over', async () => {
+    const fine = setup([purchase(), say('')]);
+    const past = setup([purchase({ date: '2026-11-30' }), say('')], short);
+
+    for (const { agent, conversation } of [fine, past]) {
+      await expect(agent.handleMessage(7, 'x')).resolves.not.toContain(
+        'no cierra',
+      );
+      expect(conversation.markPlanShortTold).not.toHaveBeenCalled();
+    }
+  });
+
+  it('is always said when the month is asked about, whatever was already said', async () => {
+    const { agent, stored } = setup(
+      [call('budget_status', {}), say('Vas así.')],
+      { ...short, planTold: true, alerted: true },
+    );
+
+    const reply = await agent.handleMessage(7, '¿cómo va el mes?');
+
+    expect(reply).toBe(`Vas así.\n\n${NOTICE}`);
+    expect(stored[1]).toEqual({ role: 'assistant', content: reply });
+  });
+
+  it('names another month that was asked about', async () => {
+    const { agent } = setup(
+      [call('budget_status', { date: '2027-03-01' }), say('Así va.')],
+      short,
+    );
+
+    await expect(agent.handleMessage(7, '¿y marzo?')).resolves.toContain(
+      'como está planeado, marzo de 2027 no cierra',
+    );
+  });
+
+  it('adds nothing to a question about a month that closes', async () => {
+    const { agent } = setup([call('budget_status', {}), say('Vas bien.')]);
+
+    await expect(agent.handleMessage(7, '¿cómo va?')).resolves.toBe(
+      'Vas bien.',
+    );
+  });
+
+  it('is said once when a purchase and the question come together', async () => {
+    const { agent } = setup(
+      [purchase(), call('budget_status', {}), say('Vas así.')],
+      short,
+    );
+
+    const reply = await agent.handleMessage(7, 'gasté 80, ¿cómo voy?');
+
+    expect(count(reply)).toBe(1);
+    expect(reply).toContain('Vas así.');
+  });
+
+  it('is kept when the turn breaks after a write', async () => {
+    const { agent, rows } = setup(
+      [
+        call('budget_status', {}),
+        call('mark_expense_paid', { monthId: 12, monthExpenseId: 9 }),
+      ],
+      short,
+    );
+    rows.push({
+      id: 9,
+      expenseId: 1,
+      amount: 5,
+      expense: { name: 'Arriendo' },
+    });
+
+    const reply = await agent.handleMessage(7, 'x');
+
+    expect(reply).toContain(NOTICE);
   });
 });

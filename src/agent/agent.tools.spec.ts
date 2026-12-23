@@ -136,6 +136,8 @@ function makeAgent(
     addMessages: jest.fn(async () => undefined),
     wasAlertedToday: jest.fn(async () => false),
     markAlertedToday: jest.fn(async () => undefined),
+    wasPlanShortTold: jest.fn(async () => false),
+    markPlanShortTold: jest.fn(async () => undefined),
   };
   const marks = {
     get: jest.fn(async () => null),

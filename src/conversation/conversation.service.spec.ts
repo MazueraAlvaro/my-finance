@@ -52,3 +52,36 @@ describe('ConversationService daily alert marker', () => {
     await expect(service.markAlertedToday(7)).resolves.toBeUndefined();
   });
 });
+
+describe('ConversationService month plan marker', () => {
+  const service = new ConversationService({ get: () => undefined } as any);
+  const redis = (service as any).redis;
+  const december = { year: 2026, month: 12 };
+
+  beforeEach(() => redis.flushall());
+  afterEach(() => jest.restoreAllMocks());
+
+  it('keeps one mark per user and budget month, for longer than a month', async () => {
+    await expect(service.wasPlanShortTold(7, december)).resolves.toBe(false);
+
+    await service.markPlanShortTold(7, december);
+
+    await expect(service.wasPlanShortTold(7, december)).resolves.toBe(true);
+    await expect(service.wasPlanShortTold(8, december)).resolves.toBe(false);
+    await expect(
+      service.wasPlanShortTold(7, { year: 2027, month: 1 }),
+    ).resolves.toBe(false);
+    expect(await redis.ttl('plan-short:7:2026-12')).toBe(40 * 24 * 3600);
+  });
+
+  it('holds the notice back, and does not throw, when Redis fails', async () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    jest.spyOn(redis, 'exists').mockRejectedValue(new Error('down'));
+    jest.spyOn(redis, 'set').mockRejectedValue(new Error('down'));
+
+    await expect(service.wasPlanShortTold(7, december)).resolves.toBe(true);
+    await expect(
+      service.markPlanShortTold(7, december),
+    ).resolves.toBeUndefined();
+  });
+});

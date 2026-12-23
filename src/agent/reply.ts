@@ -29,6 +29,8 @@ export type ReplyFigures = {
     }
   >;
   alert: boolean;
+  // Say that the month as planned does not close (freeAmount < 0).
+  planShort: boolean;
 };
 
 const MONTHS = [
@@ -53,6 +55,23 @@ export const pesos = (amount: number) =>
     /\B(?=(\d{3})+$)/g,
     '.',
   )}`;
+
+// The state of the plan, which the cash warning does not cover: it can be
+// negative while the money received is still enough (design 7.4).
+export function planShortNotice(
+  freeAmount: number,
+  { year, month }: CalendarMonth,
+  today = new Date(),
+): string {
+  const current =
+    year === today.getFullYear() && month === today.getMonth() + 1;
+  const otherYear = year === today.getFullYear() ? '' : ` de ${year}`;
+  const which = current ? 'este mes' : `${MONTHS[month - 1]}${otherYear}`;
+  return (
+    `Ojo: como está planeado, ${which} no cierra: lo que sale supera a lo ` +
+    `que entra en ${pesos(-freeAmount)}.`
+  );
+}
 
 function dayPhrase(date: string, today: Date): string {
   const [year, month, day] = date.split('-').map(Number);
@@ -156,6 +175,10 @@ export function buildReply(
   } else {
     const when = current ? 'este mes' : `en ${monthLabel}`;
     lines.push(`Te quedan ${pesos(figures.freeAmount)} libres ${when}.`);
+  }
+
+  if (figures.planShort) {
+    lines.push(planShortNotice(figures.freeAmount, { year, month }, today));
   }
 
   if (figures.alert && figures.cashAfter !== null) {

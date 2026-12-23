@@ -5,12 +5,19 @@ import { LlmService } from 'src/llm/llm.service';
 import Anthropic from '@anthropic-ai/sdk';
 import { shouldAlert } from 'src/budget-figures/budget-figures';
 import type {
+  CalendarMonth,
   CashPosition,
   StatementMonth,
 } from 'src/budget-figures/budget-figures.types';
 import { agentTools } from './agent.tools';
 import { firstOfMonth } from './expense-writer';
-import { buildReply, pesos, Registration, ReplyFigures } from './reply';
+import {
+  buildReply,
+  pesos,
+  planShortNotice,
+  Registration,
+  ReplyFigures,
+} from './reply';
 import { MonthMarksService } from './month-marks.service';
 import {
   budgetStatus,
@@ -40,7 +47,7 @@ Registrar un gasto (\`register_expense\`):
 - Cada línea es un tipo de gasto en un medio de pago ("Mercado VISA BdO", "Mercado cuenta"). Usa el mismo nombre para el mismo gasto.
 - Los ids de tarjetas, cuentas y tipos salen de \`get_cards_and_accounts\`.
 - Solo está registrado lo que \`register_expense\` confirmó. Nunca digas que anotaste algo sin haberla llamado.
-- La confirmación y sus cifras las escribe el sistema, no tú. Después de registrar no las repitas: escribe solo la pregunta que te quede pendiente, si la hay.
+- La confirmación y sus cifras las escribe el sistema y van antes de tu texto. No las repitas ni las recalcules: escribe solo lo demás que quede por contestar o preguntar, y nada si no queda nada.
 - Si una herramienta devuelve un error, haz lo que el error dice.
 
 Preguntar de dónde salió la plata:
@@ -78,13 +85,12 @@ interface Turn {
   notes: string[];
   // Names of the rows listed, by id.
   rowNames: Map<number, string>;
+  // The months asked about that do not close, by `year-month`.
+  askedShort: Map<string, CalendarMonth & { freeAmount: number }>;
 }
 
 const sameName = (a: string, b: string) =>
   a.trim().toLocaleLowerCase('es') === b.trim().toLocaleLowerCase('es');
-
-// From the model's text, only what it asks: a question asserts no figure.
-const questionsIn = (text = '') => (text.match(/¿[^¿?]*\?/g) ?? []).join(' ');
 
 function record(
   turn: Turn,
@@ -92,12 +98,15 @@ function record(
   result: unknown,
 ): void {
   const args = block.input as ToolArgs;
-  const { registered, outcome, markedPaid, expenses } = result as {
-    registered?: boolean;
-    outcome?: string;
-    markedPaid?: boolean;
-    expenses?: Array<{ monthExpenseId: number; name?: string }>;
-  };
+  const { registered, outcome, markedPaid, expenses, month, freeAmount } =
+    result as {
+      registered?: boolean;
+      outcome?: string;
+      markedPaid?: boolean;
+      expenses?: Array<{ monthExpenseId: number; name?: string }>;
+      month?: CalendarMonth;
+      freeAmount?: number;
+    };
 
   for (const row of expenses ?? []) {
     if (row.name) turn.rowNames.set(row.monthExpenseId, row.name);
@@ -129,9 +138,11 @@ function record(
     } else turn.notes.push(`No pude marcar ${what} como pagado.`);
   }
 
-  // Its figures would have to come through the model's text, which is not sent.
-  if (block.name === 'budget_status') {
-    turn.notes.push('Para ver cómo va el mes, pregúntamelo aparte.');
+  if (block.name === 'budget_status' && month && freeAmount! < 0) {
+    turn.askedShort.set(`${month.year}-${month.month}`, {
+      ...month,
+      freeAmount: freeAmount!,
+    });
   }
 }
 
@@ -170,6 +181,7 @@ export class AgentService {
       failed: [],
       notes: [],
       rowNames: new Map(),
+      askedShort: new Map(),
     };
 
     const listCards = cardReader(this.financeApi, userId);
@@ -195,19 +207,26 @@ export class AgentService {
         const textBlock = response.content.find(
           (b): b is Anthropic.TextBlock => b.type === 'text',
         );
-        // The model's own account of a registration is never sent.
+        // The figures of a registration are composed here; whatever else the
+        // model has to say follows them.
         if (turn.registered.length > 0) {
-          const asked = questionsIn(textBlock?.text);
-          return this.reportRegistrations(userId, userMessage, turn, asked);
+          const rest = textBlock?.text ?? '';
+          return this.reportRegistrations(userId, userMessage, turn, rest);
         }
         if (!textBlock?.text && wrote) {
           return this.closeAfterWrite(userId, userMessage, turn);
         }
-        const reply =
-          textBlock?.text || 'Lo siento, no pude procesar tu mensaje.';
+        const notices = await this.askedNotices(userId, turn);
+        const reply = [
+          textBlock?.text || 'Lo siento, no pude procesar tu mensaje.',
+          ...notices,
+        ].join('\n\n');
         await this.conversation.addMessages(String(userId), [
           { role: 'user', content: userMessage },
-          { role: 'assistant', content: response.content },
+          {
+            role: 'assistant',
+            content: notices.length > 0 ? reply : response.content,
+          },
         ]);
         // Never after a write: a button would invite saving it again.
         if (offer && !wrote) askPayment?.(offer);
@@ -275,6 +294,8 @@ export class AgentService {
       turn.registered.filter((result) => result.date.startsWith(thisMonth)),
     );
 
+    const unasked = await this.planShortFor(userId, turn, thisMonth);
+
     const blocks: string[] = [];
     for (const result of turn.registered) {
       const figures: ReplyFigures | null = result.figuresUnavailable
@@ -286,6 +307,7 @@ export class AgentService {
             statement: result.statement ?? null,
             consumption: result.consumption ?? [],
             alert: result === alerting,
+            planShort: result === unasked,
           };
       const expenseTypeName = result.createdLine
         ? await this.typeName(userId, result.expenseTypeId)
@@ -314,6 +336,7 @@ export class AgentService {
     }
     blocks.push(...turn.notes);
     if (rest) blocks.push(rest);
+    blocks.push(...(await this.askedNotices(userId, turn)));
 
     const reply = blocks.join('\n\n');
     await this.conversation.addMessages(String(userId), [
@@ -321,6 +344,41 @@ export class AgentService {
       { role: 'assistant', content: reply },
     ]);
     return reply;
+  }
+
+  // Said whenever the month is asked about, whether or not it was said before.
+  private async askedNotices(userId: number, turn: Turn): Promise<string[]> {
+    const notices: string[] = [];
+    for (const { freeAmount, ...month } of turn.askedShort.values()) {
+      notices.push(planShortNotice(freeAmount, month));
+      await this.conversation.markPlanShortTold(userId, month);
+    }
+    return notices;
+  }
+
+  // Unasked, it is said once: the purchase to hang it on, if this is the turn
+  // that finds the current month short.
+  private async planShortFor(
+    userId: number,
+    turn: Turn,
+    thisMonth: string,
+  ): Promise<Registered | undefined> {
+    const last = turn.registered
+      .filter(
+        (result) =>
+          result.date.startsWith(thisMonth) && !result.figuresUnavailable,
+      )
+      .at(-1);
+    if (!last || last.freeAmount! >= 0) return undefined;
+
+    const [year, month] = last.date.split('-').map(Number);
+    // The answer to a question in this same message already says it.
+    if (turn.askedShort.has(`${year}-${month}`)) return undefined;
+    if (await this.conversation.wasPlanShortTold(userId, { year, month })) {
+      return undefined;
+    }
+    await this.conversation.markPlanShortTold(userId, { year, month });
+    return last;
   }
 
   // The purchase to hang the warning on, if it is due. One position for the
@@ -375,9 +433,11 @@ export class AgentService {
         'No pude terminar el resto de tu mensaje. Revisa el dashboard antes de repetirlo.',
       );
     }
-    const reply =
+    const reply = [
       'No pude terminar la respuesta, pero el cambio pudo haber quedado ' +
-      'guardado. Revisa el dashboard antes de enviarlo de nuevo.';
+        'guardado. Revisa el dashboard antes de enviarlo de nuevo.',
+      ...(await this.askedNotices(userId, turn)),
+    ].join('\n\n');
     await this.conversation.addMessages(String(userId), [
       { role: 'user', content: userMessage },
       { role: 'assistant', content: reply },

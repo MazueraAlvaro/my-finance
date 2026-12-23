@@ -308,7 +308,7 @@ describe('TelegramUpdate buttons', () => {
     let finish!: () => void;
     agent.handleMessage.mockImplementationOnce(async (_u, _t, ask) => {
       await new Promise<void>((resolve) => (finish = resolve));
-      ask?.();
+      ask?.(CARDS);
       return '¿De dónde salió?';
     });
     const slow = update.onMessage(text('gasté 80 mil'));

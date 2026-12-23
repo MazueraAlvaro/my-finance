@@ -28,6 +28,7 @@ const figures = (over: Partial<ReplyFigures> = {}): ReplyFigures => ({
   statement: null,
   consumption: [],
   alert: false,
+  planShort: false,
   ...over,
 });
 
@@ -180,6 +181,18 @@ describe('buildReply', () => {
     expect(text.split('\n').at(-1)).toBe(
       '⚠️ Con lo recibido este mes ya no alcanza para lo que hay que pagar de la cuenta: faltan $50.000.',
     );
+  });
+
+  it('says the month as planned does not close, when told to', () => {
+    const notice =
+      'Ojo: como está planeado, este mes no cierra: lo que sale supera a lo que entra en $651.254.';
+
+    expect(
+      reply(card(), { ...exact, freeAmount: -651254, planShort: true }),
+    ).toContain(notice);
+    expect(
+      reply(card(), { ...exact, freeAmount: -651254, planShort: false }),
+    ).not.toContain('no cierra');
   });
 
   it('does not append the alert when it was already negative', () => {
