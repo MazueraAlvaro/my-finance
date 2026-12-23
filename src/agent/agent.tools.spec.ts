@@ -107,7 +107,7 @@ const toolUse = (name: string, input: unknown, id = name) => ({
 
 // Runs one message through the agent loop, with a model that asks for the
 // given tool calls turn by turn and then answers with text.
-async function run(
+function makeAgent(
   api: ReturnType<typeof fakeApi>,
   turns: ReturnType<typeof toolUse>[][],
   { failAfter = false, silent = false } = {},
@@ -145,6 +145,11 @@ async function run(
     api as any,
     marks as any,
   );
+  return { agent, results, conversation };
+}
+
+async function run(...args: Parameters<typeof makeAgent>) {
+  const { agent, results, conversation } = makeAgent(...args);
   const reply = await agent.handleMessage(1, 'hola');
   return { results, reply, conversation };
 }
@@ -506,8 +511,11 @@ describe('executeTool', () => {
 
   it('reads the card list again for the next message', async () => {
     const api = fakeApi();
-    await call(api, 'get_cards_and_accounts', {});
-    await call(api, 'get_cards_and_accounts', {});
+    const read = [toolUse('get_cards_and_accounts', {})];
+    // An undefined turn is the model's text answer, which ends a message.
+    const { agent } = makeAgent(api, [read, undefined as never, read]);
+    await agent.handleMessage(1, 'hola');
+    await agent.handleMessage(1, 'hola');
 
     expect(api.getCreditCards).toHaveBeenCalledTimes(2);
   });
@@ -559,4 +567,60 @@ describe('executeTool', () => {
     expect(api.generateMonth).not.toHaveBeenCalled();
     expect(result.cash).toBeNull();
   });
+
+  it.each(['list_month_expenses', 'budget_status'])(
+    'reads the month that another writer generated first in %s',
+    async (name) => {
+      jest.useFakeTimers({ now: new Date(2026, 11, 22) });
+      const api = fakeApi();
+      // Missing on the first read, there by the time it is generated: 403.
+      api.getMonthByDate.mockRejectedValueOnce(httpError(404));
+      const result = await call(api, name, {});
+
+      expect(api.generateMonth).toHaveBeenCalledTimes(1);
+      expect(api.getMonthByDate).toHaveBeenCalledTimes(2);
+      expect(result).not.toHaveProperty('error');
+      expect(result.monthId ?? result.cash.received).toBeDefined();
+    },
+  );
+
+  // The API checks and then inserts, with slow work in between, and nothing in
+  // the database stops a second row for the same month.
+  const slowMonthApi = () => {
+    const api = fakeApi();
+    const read = api.getMonthByDate.getMockImplementation()!;
+    let months = 0;
+    api.getMonthByDate.mockImplementation(async () => {
+      if (months === 0) throw httpError(404);
+      return read();
+    });
+    api.generateMonth.mockImplementation(async () => {
+      if (months > 0) throw httpError(403);
+      await new Promise((resolve) => setImmediate(resolve));
+      months++;
+      return {};
+    });
+    return { api, created: () => months };
+  };
+
+  it.each([
+    ['list_month_expenses', 'list_month_expenses'],
+    ['budget_status', 'register_expense'],
+    ['register_expense', 'list_month_expenses'],
+  ])(
+    'generates the month once for %s and %s at the same time',
+    async (first, second) => {
+      jest.useFakeTimers({
+        now: new Date(2026, 11, 22),
+        doNotFake: ['setImmediate'],
+      });
+      const { api, created } = slowMonthApi();
+      const send = (name: string) =>
+        call(api, name, name === 'register_expense' ? purchase() : {});
+      const results = await Promise.all([send(first), send(second)]);
+
+      expect(created()).toBe(1);
+      for (const result of results) expect(result).not.toHaveProperty('error');
+    },
+  );
 });

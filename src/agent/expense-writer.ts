@@ -59,13 +59,18 @@ const logger = new Logger('ExpenseWriter');
 // The stamp on the lines the bot creates, and the only ones it writes to.
 const BOT_LINE = 'Registrado desde Telegram';
 
-// The last registration queued for each user.
+// The last write queued for each user.
 const queues = new Map<number, Promise<unknown>>();
 
 // A registration reads a row and writes it back, and the API has no increment:
-// two at once would lose one. One bot process polls Telegram, so queueing in
-// memory is enough.
-function oneAtATime<T>(userId: number, task: () => Promise<T>): Promise<T> {
+// two at once would lose one. Generating a month is a check and then an insert
+// with nothing unique behind it: two at once could create it twice. One bot
+// process polls Telegram, so queueing in memory is enough. Not reentrant: a
+// queued task that queues another for the same user waits for itself.
+export function oneAtATime<T>(
+  userId: number,
+  task: () => Promise<T>,
+): Promise<T> {
   const result = (queues.get(userId) ?? Promise.resolve()).then(task);
   const tail: Promise<unknown> = result
     .catch(() => undefined)

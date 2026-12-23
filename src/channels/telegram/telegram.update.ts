@@ -43,6 +43,19 @@ export class TelegramUpdate {
       await ctx.reply(reply);
     } catch (error) {
       this.logger.error('Failed to send reply', (error as Error).message);
+      await this.sendNotice(ctx);
+    }
+  }
+
+  // Silence could read as success. Fixed and short, so that whatever made
+  // Telegram reject the reply, such as its length, does not reject this too.
+  private async sendNotice(ctx: Context): Promise<void> {
+    try {
+      await ctx.reply(
+        'No pude enviarte la respuesta. Revisa el dashboard antes de repetir tu mensaje.',
+      );
+    } catch (error) {
+      this.logger.error('Failed to send notice', (error as Error).message);
     }
   }
 

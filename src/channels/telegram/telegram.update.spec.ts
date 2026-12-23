@@ -39,12 +39,23 @@ describe('TelegramUpdate', () => {
     expect(ctx.reply).toHaveBeenCalledWith('listo');
   });
 
-  it('never says nothing was saved when only sending the reply failed', async () => {
+  const fallback =
+    'No pude enviarte la respuesta. Revisa el dashboard antes de repetir tu mensaje.';
+
+  it('sends a short notice when the reply cannot be sent', async () => {
+    const { update, ctx } = setup(jest.fn(async () => 'x'.repeat(5000)));
+    ctx.reply.mockRejectedValueOnce(new Error('message is too long'));
+    await update.onMessage(ctx as any);
+
+    expect(ctx.reply.mock.calls).toEqual([['x'.repeat(5000)], [fallback]]);
+  });
+
+  it('gives up after one notice, without failing the update', async () => {
     const { update, ctx } = setup(jest.fn(async () => 'Listo'));
-    ctx.reply.mockRejectedValueOnce(new Error('telegram down'));
+    ctx.reply.mockRejectedValue(new Error('telegram down'));
 
     await expect(update.onMessage(ctx as any)).resolves.toBeUndefined();
 
-    expect(ctx.reply.mock.calls).toEqual([['Listo']]);
+    expect(ctx.reply.mock.calls).toEqual([['Listo'], [fallback]]);
   });
 });

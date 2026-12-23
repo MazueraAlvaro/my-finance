@@ -18,6 +18,7 @@ import {
   ensureMonth,
   firstOfMonth,
   MonthMarks,
+  oneAtATime,
   registerExpense,
 } from './expense-writer';
 
@@ -163,7 +164,8 @@ async function findOrGenerateMonth(
 ): Promise<MonthRead | null> {
   const month = await findMonth(api, userId, monthDate);
   if (month || monthDate !== firstOfMonth(new Date())) return month;
-  await ensureMonth(api, userId, monthDate);
+  // Queued with the registrations, which generate months too.
+  await oneAtATime(userId, () => ensureMonth(api, userId, monthDate));
   return findMonth(api, userId, monthDate);
 }
 
