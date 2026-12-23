@@ -554,7 +554,7 @@ git commit -m "feat(telegram): answer the card question with one tap"
 - Test: `src/agent/reply.spec.ts`
 
 **Interfaces:**
-- Consumes: todo lo de la Tarea 4.
+- Consumes: todo lo de la Tarea 4, y de la Tarea 7 el contrato de los botones: `get_cards_and_accounts` devuelve un indicador `askingPayment` y `handleMessage` recibe un tercer callback por el que Telegram se entera de que debe mostrar el teclado. **La Tarea 8 no puede quitar esa llamada**: si se pierde, el teclado deja de aparecer y el dueño vuelve a escribir el nombre de la tarjeta a mano, que es justo lo que §7.3 existe para evitar.
 - Produces:
   - `buildReply(result: RegisterExpenseResult, figures: ReplyFigures): string`, donde
 
