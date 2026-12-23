@@ -405,7 +405,7 @@ Mismo patrón que los métodos que ya hay: `firstValueFrom(this.http...)` con `h
 
 - [ ] **Step 4: Implement `registerExpense` in `src/agent/expense-writer.ts`**
 
-Secuencia: resolver el mes de la fecha (generar y tolerar el 403) → buscar entre los gastos existentes uno cuyo nombre coincida con `name` → si no hay, crearlo con `projectable: true`, `frequency: 'MONTHLY'`, `isRecurring: false`, `dueDay` = día de la compra, `startAt` = primero del mes de la compra → si la fila no está en el mes, añadirla → PATCH con el monto acumulado y las banderas de caja.
+Secuencia: resolver el mes de la fecha (generar y tolerar el 403) → buscar entre los gastos existentes uno cuyo nombre coincida con `name` → si no hay, crearlo con `projectable: true`, `frequency: 'MONTHLY'`, `isRecurring: true`, `dueDay` = día de la compra, `startAt` = primero del mes de la compra → si la fila no está en el mes, añadirla → PATCH con el monto acumulado y las banderas de caja.
 
 **Ruling del plan:** `dueDay` es el día de la compra de la primera vez que se registra esa línea. El DTO lo exige y el diseño no lo fija; un día real es preferible a un número mágico, y hace que la atribución al extracto del presupuesto coincida con lo que el bot dijo al menos esa primera vez.
 
