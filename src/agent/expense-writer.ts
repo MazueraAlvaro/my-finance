@@ -78,23 +78,25 @@ function findLine(
   const own = matches.find((line) => line.description === BOT_LINE);
   if (!own && matches.length > 0) {
     throw new Error(
-      `"${matches[0].name}" is a line not created by the bot, nothing was ` +
-        'written. Register it under another name, or mark it as paid if this ' +
-        'is its payment.',
+      `"${matches[0].name}" does not have the description "${BOT_LINE}", so ` +
+        'the bot does not write to it. Nothing was written. If it is a line ' +
+        'of the bot whose description was edited, setting it back to exactly ' +
+        `"${BOT_LINE}" in the dashboard re-enables it. Otherwise register ` +
+        'under another name, or mark it as paid if this is its payment.',
     );
   }
   return own;
 }
 
 // Built from local components: an ISO string would move the day in UTC-5.
-const firstOfMonth = (date: Date) =>
+export const firstOfMonth = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-01`;
 
 const sameName = (a: string, b: string) =>
   a.trim().toLocaleLowerCase('es') === b.trim().toLocaleLowerCase('es');
 
 // True if this call created the month, false if it was already there.
-async function ensureMonth(
+export async function ensureMonth(
   api: FinanceApiService,
   userId: number,
   month: string,

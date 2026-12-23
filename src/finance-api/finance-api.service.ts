@@ -40,67 +40,11 @@ export class FinanceApiService {
     return data;
   }
 
-  async registerTransaction(
-    userId: number,
-    body: Record<string, unknown>,
-  ): Promise<unknown> {
-    const { data } = await firstValueFrom(
-      this.http.post<unknown>(
-        `${this.baseUrl}/transactions/register-internal`,
-        body,
-        {
-          headers: this.headers(userId),
-        },
-      ),
-    );
-    return data;
-  }
-
-  async getTransactionsByCards(
-    userId: number,
-    from: string,
-    to: string,
-  ): Promise<unknown> {
-    const { data } = await firstValueFrom(
-      this.http.get<unknown>(`${this.baseUrl}/transactions/by-cards`, {
-        params: { from, to },
-        headers: this.headers(userId),
-      }),
-    );
-    return data;
-  }
-
-  async getCategorySummary(
-    userId: number,
-    from: string,
-    to: string,
-  ): Promise<unknown> {
-    const { data } = await firstValueFrom(
-      this.http.get<unknown>(`${this.baseUrl}/transactions/category-summary`, {
-        params: { from, to },
-        headers: this.headers(userId),
-      }),
-    );
-    return data;
-  }
-
   async getCreditCards(userId: number): Promise<unknown> {
     const { data } = await firstValueFrom(
       this.http.get<unknown>(`${this.baseUrl}/transactions/credit-cards`, {
         headers: this.headers(userId),
       }),
-    );
-    return data;
-  }
-
-  async getTransactionCategories(): Promise<unknown> {
-    const { data } = await firstValueFrom(
-      this.http.get<unknown>(
-        `${this.baseUrl}/transactions/transaction-categories`,
-        {
-          headers: this.headers(),
-        },
-      ),
     );
     return data;
   }
@@ -130,6 +74,15 @@ export class FinanceApiService {
   async getExpenses(userId: number): Promise<unknown> {
     const { data } = await firstValueFrom(
       this.http.get<unknown>(`${this.baseUrl}/expenses`, {
+        headers: this.headers(userId),
+      }),
+    );
+    return data;
+  }
+
+  async getExpenseTypes(userId: number): Promise<unknown> {
+    const { data } = await firstValueFrom(
+      this.http.get<unknown>(`${this.baseUrl}/expenses/types`, {
         headers: this.headers(userId),
       }),
     );
@@ -207,64 +160,5 @@ export class FinanceApiService {
       }),
     );
     return data;
-  }
-
-  async savePendingMessage(body: {
-    rawText: string;
-    chatId: string;
-    channel: string;
-    userId?: number;
-  }): Promise<unknown> {
-    const { data } = await firstValueFrom(
-      this.http.post<unknown>(`${this.baseUrl}/messages/pending`, body, {
-        headers: this.headers(),
-      }),
-    );
-    return data;
-  }
-
-  async getPendingMessages(): Promise<unknown> {
-    const { data } = await firstValueFrom(
-      this.http.get<unknown>(`${this.baseUrl}/messages/pending`, {
-        headers: this.headers(),
-      }),
-    );
-    return data;
-  }
-
-  async markMessageProcessing(id: number) {
-    await firstValueFrom(
-      this.http.patch(
-        `${this.baseUrl}/messages/pending/${id}/processing`,
-        {},
-        {
-          headers: this.headers(),
-        },
-      ),
-    );
-  }
-
-  async markMessageDone(id: number) {
-    await firstValueFrom(
-      this.http.patch(
-        `${this.baseUrl}/messages/pending/${id}/done`,
-        {},
-        {
-          headers: this.headers(),
-        },
-      ),
-    );
-  }
-
-  async markMessageFailed(id: number, error: string) {
-    await firstValueFrom(
-      this.http.patch(
-        `${this.baseUrl}/messages/pending/${id}/failed`,
-        { error },
-        {
-          headers: this.headers(),
-        },
-      ),
-    );
   }
 }

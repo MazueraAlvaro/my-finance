@@ -4,6 +4,17 @@ import { FinanceApiService } from 'src/finance-api/finance-api.service';
 import { LlmService } from 'src/llm/llm.service';
 import Anthropic from '@anthropic-ai/sdk';
 import { agentTools } from './agent.tools';
+import { MonthMarksService } from './month-marks.service';
+import {
+  budgetStatus,
+  describeFailure,
+  getCardsAndAccounts,
+  listMonthExpenses,
+  markExpensePaid,
+  registerExpenseTool,
+  ToolArgs,
+  WRITE_TOOLS,
+} from './tool-handlers';
 
 const MAX_ITERATIONS = 5;
 
@@ -34,6 +45,7 @@ export class AgentService {
     private readonly llm: LlmService,
     private readonly conversation: ConversationService,
     private readonly financeApi: FinanceApiService,
+    private readonly marks: MonthMarksService,
   ) {}
 
   async handleMessage(userId: number, userMessage: string): Promise<string> {
@@ -43,21 +55,35 @@ export class AgentService {
       { role: 'user', content: userMessage },
     ];
 
+    // Whether something was, or may have been, saved in this message, and the
+    // write tools whose outcome is unknown: those are not run again.
+    let wrote = false;
+    const unconfirmed = new Set<string>();
+
     let iterations = 0;
     while (iterations < MAX_ITERATIONS) {
       iterations++;
 
-      const response = await this.llm.chat(
-        buildSystemPrompt(),
-        messages,
-        agentTools,
-      );
+      let response: Anthropic.Message;
+      try {
+        response = await this.llm.chat(
+          buildSystemPrompt(),
+          messages,
+          agentTools,
+        );
+      } catch (error) {
+        if (!wrote) throw error;
+        return this.closeAfterWrite(userId, userMessage);
+      }
       messages.push({ role: 'assistant', content: response.content });
 
       if (response.stop_reason !== 'tool_use') {
         const textBlock = response.content.find(
           (b): b is Anthropic.TextBlock => b.type === 'text',
         );
+        if (!textBlock?.text && wrote) {
+          return this.closeAfterWrite(userId, userMessage);
+        }
         const reply =
           textBlock?.text || 'Lo siento, no pude procesar tu mensaje.';
         await this.conversation.addMessages(String(userId), [
@@ -72,7 +98,22 @@ export class AgentService {
       );
       const toolResults: Anthropic.ToolResultBlockParam[] = [];
       for (const block of toolUseBlocks) {
-        const result = await this.executeTool(userId, block);
+        const result = unconfirmed.has(block.name)
+          ? {
+              outcome: 'not_attempted',
+              error:
+                'Not run: an earlier call of this tool may already have been ' +
+                'saved. Tell the user to check the dashboard first.',
+            }
+          : await this.executeTool(userId, block);
+        const { outcome } = result as { outcome?: string };
+        if (outcome === 'unknown') unconfirmed.add(block.name);
+        if (
+          WRITE_TOOLS.includes(block.name) &&
+          (outcome === undefined || outcome === 'unknown')
+        ) {
+          wrote = true;
+        }
         toolResults.push({
           type: 'tool_result',
           tool_use_id: block.id,
@@ -82,50 +123,61 @@ export class AgentService {
       messages.push({ role: 'user', content: toolResults });
     }
 
+    if (wrote) return this.closeAfterWrite(userId, userMessage);
     return 'Lo siento, no pude completar la operación.';
+  }
+
+  // The turn broke after a write. An error here would invite sending the
+  // message again, and saving the expense twice.
+  private async closeAfterWrite(
+    userId: number,
+    userMessage: string,
+  ): Promise<string> {
+    const reply =
+      'No pude terminar la respuesta, pero el cambio pudo haber quedado ' +
+      'guardado. Revisa el dashboard antes de enviarlo de nuevo.';
+    await this.conversation.addMessages(String(userId), [
+      { role: 'user', content: userMessage },
+      { role: 'assistant', content: reply },
+    ]);
+    return reply;
   }
 
   private async executeTool(
     userId: number,
     block: Anthropic.ToolUseBlock,
   ): Promise<unknown> {
-    const args = block.input as Record<string, any>;
+    const args = block.input as ToolArgs;
     this.logger.debug(`Executing tool: ${block.name}`, args);
 
     try {
       switch (block.name) {
-        case 'register_transaction':
-          return await this.financeApi.registerTransaction(userId, args);
-
-        case 'get_transactions_by_cards':
-          return await this.financeApi.getTransactionsByCards(
+        case 'register_expense':
+          return await registerExpenseTool(
+            this.financeApi,
+            this.marks,
             userId,
-            args.from,
-            args.to,
+            args,
           );
 
-        case 'get_category_summary':
-          return await this.financeApi.getCategorySummary(
-            userId,
-            args.from,
-            args.to,
-          );
+        case 'mark_expense_paid':
+          return await markExpensePaid(this.financeApi, userId, args);
 
-        case 'get_credit_cards':
-          return await this.financeApi.getCreditCards(userId);
+        case 'budget_status':
+          return await budgetStatus(this.financeApi, userId, args);
 
-        case 'get_transaction_categories':
-          return await this.financeApi.getTransactionCategories();
+        case 'list_month_expenses':
+          return await listMonthExpenses(this.financeApi, userId, args);
 
-        case 'get_month_by_date':
-          return await this.financeApi.getMonthByDate(userId, args.date);
+        case 'get_cards_and_accounts':
+          return await getCardsAndAccounts(this.financeApi, userId);
 
         default:
           return { error: `Unknown tool: ${block.name}` };
       }
     } catch (error) {
-      this.logger.error(`Tool ${block.name} failed`, error?.message);
-      return { error: error?.message || 'Tool execution failed' };
+      this.logger.error(`Tool ${block.name} failed`, (error as Error).message);
+      return describeFailure(block.name, error);
     }
   }
 }

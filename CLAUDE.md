@@ -31,14 +31,14 @@ npx jest src/app.controller.spec.ts
 
 ## Architecture
 
-This is a **Telegram finance bot** built with NestJS. Users send financial messages (SMS-like text) via Telegram, which are processed by a conversational LLM agent that can register transactions and query financial data.
+This is a **Telegram finance bot** built with NestJS. Users send financial messages (SMS-like text) via Telegram, which are processed by a conversational LLM agent that can register expenses and query financial data.
 
 **Data flow:**
 1. User sends text → `TelegramUpdate` (nestjs-telegraf handler)
 2. `TelegramUpdate` resolves the user via `FinanceApiService` and calls `AgentService.handleMessage()`
 3. `AgentService` retrieves conversation history from Redis, calls `LlmService.chat()`, and runs the tool-use loop
-4. Tools call `FinanceApiService` (register transactions, query cards/categories/summaries)
-5. If LLM is unavailable, messages are saved as pending via `FinanceApiService` and drained by a cron (`PendingMessagesService`)
+4. Tools call `FinanceApiService` (register expenses, mark them paid, query the month and the budget)
+5. If the LLM is unavailable, the bot says it cannot help; nothing is stored
 
 **Module structure:**
 - `src/channels/telegram/` — Telegram bot handlers (`@Start`, `@Hears`, `@On('text')`)
@@ -46,7 +46,6 @@ This is a **Telegram finance bot** built with NestJS. Users send financial messa
 - `src/llm/` — Anthropic SDK client wrapper (`llm.service.ts`)
 - `src/conversation/` — Redis-backed conversation history (`conversation.service.ts`)
 - `src/finance-api/` — HTTP client to the finance backend
-- `src/pending-messages/` — Cron job that drains unprocessed messages
 - `src/events/` — Domain event definitions
 - `src/middleware/` — Telegraf session middleware
 

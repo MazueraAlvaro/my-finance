@@ -2,7 +2,6 @@ import { Logger } from '@nestjs/common';
 import { Ctx, Hears, On, Sender, Start, Update } from 'nestjs-telegraf';
 import { AgentService } from 'src/agent/agent.service';
 import { FinanceApiService } from 'src/finance-api/finance-api.service';
-import { LlmService } from 'src/llm/llm.service';
 import { MessageChannel } from 'src/events/sms-received.event';
 import { Context } from 'telegraf';
 
@@ -13,7 +12,6 @@ export class TelegramUpdate {
   constructor(
     private readonly agent: AgentService,
     private readonly financeApi: FinanceApiService,
-    private readonly llm: LlmService,
   ) {}
 
   @Start()
@@ -37,11 +35,6 @@ export class TelegramUpdate {
 
     if (!text || !chatId) return;
 
-    if (!this.llm.isAvailable()) {
-      await this.savePendingAndReply(ctx, text, chatId);
-      return;
-    }
-
     try {
       const { userId } = await this.financeApi.resolveUserByChannel(
         MessageChannel.TELEGRAM,
@@ -59,34 +52,8 @@ export class TelegramUpdate {
       await ctx.reply(reply);
     } catch (error) {
       this.logger.error('Error handling message', error?.message);
-      if (!this.llm.isAvailable()) {
-        await this.savePendingAndReply(ctx, text, chatId);
-      } else {
-        await ctx.reply(
-          'Lo siento, hubo un error al procesar tu mensaje. Por favor intenta de nuevo.',
-        );
-      }
-    }
-  }
-
-  private async savePendingAndReply(
-    ctx: Context,
-    text: string,
-    chatId: string,
-  ): Promise<void> {
-    try {
-      await this.financeApi.savePendingMessage({
-        rawText: text,
-        chatId,
-        channel: MessageChannel.TELEGRAM,
-      });
       await ctx.reply(
-        'El servicio está temporalmente no disponible. Tu mensaje ha sido guardado y será procesado pronto.',
-      );
-    } catch (error) {
-      this.logger.error('Failed to save pending message', error?.message);
-      await ctx.reply(
-        'Lo siento, hubo un error al procesar tu mensaje. Por favor intenta más tarde.',
+        'Lo siento, no puedo ayudarte en este momento. Tu mensaje no quedó guardado; intenta más tarde.',
       );
     }
   }

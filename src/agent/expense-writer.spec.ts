@@ -428,7 +428,7 @@ describe('registerExpense', () => {
 
       await expect(
         register(api, { name: 'arriendo', creditCardId: null }),
-      ).rejects.toThrow(/Arriendo.*not created by the bot/);
+      ).rejects.toThrow(/Arriendo.*does not have the description/);
 
       expect(api.generateMonth).not.toHaveBeenCalled();
       expect(api.createExpense).not.toHaveBeenCalled();

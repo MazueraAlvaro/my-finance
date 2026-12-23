@@ -7,17 +7,12 @@ export class LlmService {
   private readonly client: Anthropic;
   private readonly model: string;
   private readonly logger = new Logger(LlmService.name);
-  private available = true;
 
   constructor(private readonly config: ConfigService) {
     this.client = new Anthropic({
       apiKey: this.config.get('ANTHROPIC_API_KEY') || '',
     });
     this.model = this.config.get('LLM_MODEL') || 'claude-sonnet-4-6';
-  }
-
-  isAvailable(): boolean {
-    return this.available;
   }
 
   async chat(
@@ -36,10 +31,8 @@ export class LlmService {
         ...(tools?.length ? { tools } : {}),
         thinking: { type: 'adaptive' },
       });
-      this.available = true;
       return response;
     } catch (error) {
-      this.available = false;
       this.logger.error('LLM call failed', error?.message);
       throw error;
     }
