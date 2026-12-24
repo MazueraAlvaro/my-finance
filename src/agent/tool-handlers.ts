@@ -420,6 +420,7 @@ export async function budgetStatus(
           return {
             creditCardId: card.id,
             name: card.name,
+            hidden: !!card.archivedAt,
             statement,
             consumption: await consumptionOf(budgetOf, card.id, statement),
           };

@@ -573,6 +573,20 @@ describe('executeTool', () => {
     ]);
   });
 
+  it('marks which cards of the report are hidden, without dropping any', async () => {
+    const api = fakeApi();
+    api.getCreditCards.mockResolvedValue([
+      { ...CARDS[0], archivedAt: '2026-03-05T00:00:00.000Z' },
+      { ...CARDS[1], archivedAt: null },
+    ] as any);
+    const result = await call(api, 'budget_status', { date: '2026-12-22' });
+
+    expect(result.cards.map((c: any) => [c.creditCardId, c.hidden])).toEqual([
+      [1, true],
+      [2, false],
+    ]);
+  });
+
   it('keeps cards and accounts apart and lists the expense types', async () => {
     const result = await call(fakeApi(), 'get_cards_and_accounts', {});
 
