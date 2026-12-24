@@ -582,15 +582,21 @@ describe('executeTool', () => {
     expect(result.expenseTypes).toEqual([{ id: 3, name: 'Alimentación' }]);
   });
 
-  it('reads the card list once per message, across tool calls', async () => {
+  // Twice at most: what can be paid with, and all of them for the report.
+  it('reads each card list once per message, across tool calls', async () => {
     const api = fakeApi();
     await run(api, [
-      [toolUse('get_cards_and_accounts', {})],
+      [toolUse('get_cards_and_accounts', {}, 'a')],
       [toolUse('register_expense', purchase({ paidWith: '1' }))],
-      [toolUse('budget_status', {})],
+      [toolUse('budget_status', {}, 'b')],
+      [toolUse('get_cards_and_accounts', {}, 'c')],
+      [toolUse('budget_status', {}, 'd')],
     ]);
 
-    expect(api.getCreditCards).toHaveBeenCalledTimes(1);
+    expect(api.getCreditCards.mock.calls).toEqual([
+      [1, false],
+      [1, true],
+    ]);
   });
 
   it('reads the card list again for the next message', async () => {

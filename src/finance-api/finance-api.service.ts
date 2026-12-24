@@ -56,9 +56,15 @@ export class FinanceApiService {
     return data;
   }
 
-  async getCreditCards(userId: number): Promise<unknown> {
+  // The API leaves hidden cards out unless asked, and only the exact text
+  // `true` asks.
+  async getCreditCards(
+    userId: number,
+    includeArchived = false,
+  ): Promise<unknown> {
     const { data } = await firstValueFrom(
       this.http.get<unknown>(`${this.baseUrl}/transactions/credit-cards`, {
+        params: includeArchived ? { includeArchived: 'true' } : undefined,
         headers: this.headers(userId),
       }),
     );

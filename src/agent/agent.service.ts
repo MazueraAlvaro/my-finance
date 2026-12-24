@@ -280,15 +280,25 @@ export class AgentService {
     let offer: Card[] | undefined;
     const unconfirmed = new Set<string>();
 
-    const listCards = cardReader(this.financeApi, userId, (cards) => {
+    const checkAccountMarks = (cards: Card[]) => {
       // With no rows there is nothing to mistake for a card.
       if (cards.length === 0 || cards.some((card) => card.isAccount)) return;
+      // Both readers come through here: said and logged once.
+      if (turn.noAccountMarked) return;
       turn.noAccountMarked = true;
       this.logger.error(
         `User ${userId}: none of the ${cards.length} card rows has isAccount. ` +
           'Any savings account among them is being treated as a credit card.',
       );
-    });
+    };
+    // What can be paid with, and what is owed, hidden cards included.
+    const listCards = cardReader(this.financeApi, userId, checkAccountMarks);
+    const listAllCards = cardReader(
+      this.financeApi,
+      userId,
+      checkAccountMarks,
+      true,
+    );
 
     let iterations = 0;
     while (iterations < MAX_ITERATIONS) {
@@ -355,7 +365,13 @@ export class AgentService {
                 'Not run: an earlier call of this tool may already have been ' +
                 'saved. Tell the user to check the dashboard first.',
             }
-          : await this.executeTool(userId, block, listCards, turn);
+          : await this.executeTool(
+              userId,
+              block,
+              listCards,
+              listAllCards,
+              turn,
+            );
         const { outcome, error } = result as {
           outcome?: string;
           error?: string;
@@ -568,6 +584,7 @@ export class AgentService {
     userId: number,
     block: Anthropic.ToolUseBlock,
     listCards: ReturnType<typeof cardReader>,
+    listAllCards: ReturnType<typeof cardReader>,
     turn: Turn,
   ): Promise<unknown> {
     const args = block.input as ToolArgs;
@@ -594,7 +611,12 @@ export class AgentService {
           );
 
         case 'budget_status':
-          return await budgetStatus(this.financeApi, userId, args, listCards);
+          return await budgetStatus(
+            this.financeApi,
+            userId,
+            args,
+            listAllCards,
+          );
 
         case 'list_month_expenses':
           return await listMonthExpenses(this.financeApi, userId, args);

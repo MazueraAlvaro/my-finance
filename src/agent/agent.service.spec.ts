@@ -123,7 +123,7 @@ function setup(
     api as any,
     marks as any,
   );
-  return { agent, api, rows, lines, marks, conversation, stored };
+  return { agent, api, llm, rows, lines, marks, conversation, stored };
 }
 
 const LINE = 'Listo: $80.000 de la cuenta, hoy, en la línea «Mercado cuenta».';
@@ -593,6 +593,103 @@ describe('a card list with no row marked as an account', () => {
 
     await expect(agent.handleMessage(7, 'x')).resolves.toBe(
       '¿Con qué pagaste?',
+    );
+  });
+});
+
+describe('a card the owner hid', () => {
+  const visible = { id: 1, name: 'VISA Bancolombia', closingDay: 31 };
+  const hidden = { id: 2, name: 'VISA BdO', closingDay: 15 };
+
+  // As the API does: the hidden card comes only when all are asked for.
+  function world(script: unknown[], options = {}) {
+    const made = setup(script, options);
+    (made.api.getCreditCards as jest.Mock).mockImplementation(
+      async (_user: number, includeArchived?: boolean) => [
+        { ...visible, isAccount: false, archivedAt: null },
+        ...(includeArchived
+          ? [{ ...hidden, isAccount: false, archivedAt: '2026-12-01' }]
+          : []),
+      ],
+    );
+    made.api.getBudgetMonth.mockResolvedValue({
+      freeAmount: 1720000,
+      cardPayments: [
+        { creditCardId: 2, baseline: 430000, declared: [] },
+      ] as never[],
+    });
+    return made;
+  }
+
+  // What the tools answered in one message, in the order they were called.
+  async function answers(...script: unknown[]) {
+    const { agent, llm } = world([...script, say('ok')]);
+    await agent.handleMessage(7, 'x');
+    const [, messages] = llm.chat.mock.lastCall as unknown as [string, any[]];
+    return messages
+      .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+      .filter((block) => block.type === 'tool_result')
+      .map((block) => JSON.parse(block.content as string));
+  }
+  const names = (cards: Array<{ name: string }>) => cards.map((c) => c.name);
+
+  it('el informe de presupuesto nombra una tarjeta escondida con extracto pendiente', async () => {
+    const [report] = await answers(call('budget_status', {}));
+
+    expect(names(report.cards)).toContain('VISA BdO');
+    const owed = report.cards.find((card: any) => card.name === 'VISA BdO');
+    expect(owed.consumption[0].figures).toEqual({
+      declared: 0,
+      baseline: 430000,
+    });
+  });
+
+  it('el teclado de pago no ofrece la escondida', async () => {
+    const askPayment = jest.fn();
+    const { agent } = world([
+      call('get_cards_and_accounts', { askingPayment: true }),
+      say('¿Con qué pagaste?'),
+    ]);
+
+    await agent.handleMessage(7, 'gasté 80 mil', askPayment);
+
+    expect(names(askPayment.mock.calls[0][0])).toEqual(['VISA Bancolombia']);
+  });
+
+  it('las dos lecturas no se contaminan en el mismo turno', async () => {
+    const [report, offered] = await answers(
+      call('budget_status', {}),
+      call('get_cards_and_accounts', {}),
+    );
+
+    expect(names(report.cards)).toContain('VISA BdO');
+    expect(names(offered.cards)).toEqual(['VISA Bancolombia']);
+  });
+
+  it('el informe la cuenta aunque las activas se hayan leído antes', async () => {
+    const [, report] = await answers(
+      call('get_cards_and_accounts', {}),
+      call('budget_status', {}),
+    );
+
+    expect(names(report.cards)).toContain('VISA BdO');
+  });
+
+  it('no recibe cargos nuevos, ni después de leer el informe', async () => {
+    const [, attempt] = await answers(
+      call('budget_status', {}),
+      purchase({ paidWith: '2' }),
+    );
+
+    expect(attempt.outcome).toBe('not_registered');
+    expect(attempt.error).toContain('paidWith "2"');
+  });
+
+  it('el informe sigue avisando que ninguna fila es cuenta', async () => {
+    const { agent } = world([call('budget_status', {}), say('Vas así.')]);
+
+    await expect(agent.handleMessage(7, '¿cómo va?')).resolves.toContain(
+      'Ninguna fila está marcada como cuenta',
     );
   });
 });

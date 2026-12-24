@@ -130,14 +130,19 @@ const isNotFound = (error: unknown) =>
 
 // The card list, read once per message: the API sends every card with all its
 // transactions. A failed read is not kept. `onRead` sees each list that is.
+// Hidden cards take no new charges, so only what reports on what is owed asks
+// for them, with a reader of its own.
 export function cardReader(
   api: FinanceApiService,
   userId: number,
   onRead?: (cards: Card[]) => void,
+  includeArchived = false,
 ) {
   let read: Promise<Card[]> | undefined;
   return () => {
-    read ??= (api.getCreditCards(userId) as Promise<Card[]>).then(
+    read ??= (
+      api.getCreditCards(userId, includeArchived) as Promise<Card[]>
+    ).then(
       (cards) => {
         onRead?.(cards);
         return cards;
@@ -389,7 +394,7 @@ export async function budgetStatus(
   api: FinanceApiService,
   userId: number,
   args: ToolArgs,
-  listCards: CardReader,
+  listAllCards: CardReader,
 ) {
   const date = optionalDate(args.date);
   const budgetOf = budgetReader(api, userId);
@@ -397,7 +402,8 @@ export async function budgetStatus(
   const month = await findOrGenerateMonth(api, userId, firstOfMonth(date));
   const [budget, cards] = await Promise.all([
     budgetOf(calendarMonth(date)),
-    listCards(),
+    // A hidden card still owes what it owes.
+    listAllCards(),
   ]);
 
   return {
