@@ -281,15 +281,15 @@ export class AgentService {
     const unconfirmed = new Set<string>();
 
     const checkAccountMarks = (rows: Card[]) => {
-      // A hidden account row must not vouch for the rows still in use.
-      const cards = rows.filter((card) => !card.archivedAt);
       // With no rows there is nothing to mistake for a card.
-      if (cards.length === 0 || cards.some((card) => card.isAccount)) return;
+      if (rows.length === 0) return;
+      // A hidden account row must not vouch for the rows still in use.
+      if (rows.some((card) => card.isAccount && !card.archivedAt)) return;
       // Both readers come through here: said and logged once.
       if (turn.noAccountMarked) return;
       turn.noAccountMarked = true;
       this.logger.error(
-        `User ${userId}: none of the ${cards.length} card rows has isAccount. ` +
+        `User ${userId}: no card row in use has isAccount (${rows.length} read). ` +
           'Any savings account among them is being treated as a credit card.',
       );
     };

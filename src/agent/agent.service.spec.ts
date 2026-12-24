@@ -709,6 +709,21 @@ describe('a card the owner hid', () => {
       'Ninguna fila está marcada como cuenta',
     );
   });
+
+  // With nothing visible, the report still counts the hidden rows as cards.
+  it('avisa aunque todas las filas estén escondidas y ninguna marcada', async () => {
+    const { agent, api } = world([call('budget_status', {}), say('Vas así.')]);
+    (api.getCreditCards as jest.Mock).mockImplementation(
+      async (_user: number, includeArchived?: boolean) =>
+        includeArchived
+          ? [{ ...hidden, isAccount: false, archivedAt: '2026-12-01' }]
+          : [],
+    );
+
+    await expect(agent.handleMessage(7, '¿cómo va?')).resolves.toContain(
+      'Ninguna fila está marcada como cuenta',
+    );
+  });
 });
 
 describe('marking a row as paid', () => {
