@@ -692,6 +692,23 @@ describe('a card the owner hid', () => {
       'Ninguna fila está marcada como cuenta',
     );
   });
+
+  // The hidden account row is not one of the rows that get taken for cards.
+  it('avisa aunque la única fila marcada como cuenta esté escondida', async () => {
+    const { agent, api } = world([call('budget_status', {}), say('Vas así.')]);
+    (api.getCreditCards as jest.Mock).mockImplementation(
+      async (_user: number, includeArchived?: boolean) => [
+        { ...visible, isAccount: false, archivedAt: null },
+        ...(includeArchived
+          ? [{ id: 4, name: 'Ahorros', isAccount: true, archivedAt: 'x' }]
+          : []),
+      ],
+    );
+
+    await expect(agent.handleMessage(7, '¿cómo va?')).resolves.toContain(
+      'Ninguna fila está marcada como cuenta',
+    );
+  });
 });
 
 describe('marking a row as paid', () => {

@@ -280,7 +280,9 @@ export class AgentService {
     let offer: Card[] | undefined;
     const unconfirmed = new Set<string>();
 
-    const checkAccountMarks = (cards: Card[]) => {
+    const checkAccountMarks = (rows: Card[]) => {
+      // A hidden account row must not vouch for the rows still in use.
+      const cards = rows.filter((card) => !card.archivedAt);
       // With no rows there is nothing to mistake for a card.
       if (cards.length === 0 || cards.some((card) => card.isAccount)) return;
       // Both readers come through here: said and logged once.

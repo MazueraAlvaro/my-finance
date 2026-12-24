@@ -37,6 +37,8 @@ export interface Card {
   lastDigits: string;
   closingDay: number;
   isAccount: boolean;
+  // Null on a card the owner has not hidden.
+  archivedAt?: string | null;
 }
 
 // What a month row carries beyond the figures' needs.
